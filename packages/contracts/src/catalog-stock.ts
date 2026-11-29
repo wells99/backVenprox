@@ -3,6 +3,7 @@ import { BarcodeSchema, CentsSchema, DecimalCursorSchema, MetaSchema, QuantityMi
 import { cashCommands, CashResult, CashAdjustmentResult, CashPage, CashMovements } from './cash.js';
 import { salesCommands, DraftResult, CompletionResult } from './sales.js';
 import { reversalCommands, ReversalResult, ClosureResult, ClosurePreview } from './reversals.js';
+import { reminderCommands, ReminderRule, ReminderOccurrence } from './reminders.js';
 const closed={additionalProperties:false};
 const Name=Type.String({minLength:1,maxLength:1024,description:'NFC/trim, até 120 caracteres normalizados.'});
 const Version=Type.Integer({minimum:1,maximum:2147483646});
@@ -31,7 +32,7 @@ export const Category=Type.Object({id:UuidSchema,name:Type.String(),active:Type.
 export const Product=Type.Object({id:UuidSchema,name:Type.String(),internal_code:Type.String(),unit:Unit,price_cents:CentsSchema,cost_cents:Type.Optional(Cost),category_id:NullableId,barcodes:Type.Array(BarcodeSchema,{maxItems:10}),active:Type.Boolean(),version:Version},closed);
 export const Customer=Type.Object({id:UuidSchema,name:Type.String(),phone:Type.Union([Type.String(),Type.Null()]),email:Type.Union([Type.String(),Type.Null()]),active:Type.Boolean(),version:Version,confirmation_state:Type.Union([Type.Literal('confirmed'),Type.Literal('local_pending')])},closed);
 export const StoreSettings=Type.Object({id:UuidSchema,version:Version,stock_policy:Policy,strict_scope:Type.Literal('local_terminal'),images_enabled:Type.Literal(false)},closed);
-export const TerminalSettings=Type.Object({store_id:UuidSchema,device_id:UuidSchema,version:Version,automatic_printing:Type.Literal(false)},closed);
+export const TerminalSettings=Type.Object({store_id:UuidSchema,device_id:UuidSchema,version:Version,automatic_printing:Type.Literal(false),session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24}))},closed);
 export const Settings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings),scope:Type.Union([Type.Literal('local_terminal'),Type.Literal('server_received')])},closed);
 export const Entity=Type.Union([Product,Category,Customer]);
 const EntityKind=Type.Union([Type.Literal('categories'),Type.Literal('products'),Type.Literal('customers')]);
@@ -60,6 +61,7 @@ export const businessIpcCommands=Type.Union([
   cashCommands,
   salesCommands,
   reversalCommands,
+  reminderCommands,
   command('catalog.search',{entity_type:EntityKind,query:NativeListQuery}),
   command('catalog.get',{entity_type:EntityKind,id:UuidSchema}),
   command('catalog.getPending',{entity_type:Type.Optional(Type.Union([EntityKind,Type.Literal('settings')]))}),
@@ -69,7 +71,7 @@ export const businessIpcCommands=Type.Union([
   command('customers.createMinimal',{...intention,id:UuidSchema,input:CustomerInput}),
   command('customers.proposeUpdate',{...intention,id:UuidSchema,input:CustomerUpdate}),
   command('settings.get',{}),command('settings.change',{...intention,input:SettingsUpdate}),
-  command('settings.changeTerminal',{...intention,expected_version:Version,automatic_printing:Type.Literal(false)}),
+  command('settings.changeTerminal',{...intention,expected_version:Version,automatic_printing:Type.Literal(false),session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24}))}),
   command('stock.getBalances',{query:NativeBalanceQuery}),command('stock.getMovements',{query:NativeMovementQuery}),
   command('stock.registerEntry',{...intention,input:EntryInput}),command('stock.adjustCount',{...intention,input:CountInput}),
   command('stock.rebuildProjection',{...intention,product_id:UuidSchema}),
@@ -92,7 +94,7 @@ export const BusinessIpcResponse=Type.Object({type:Type.Literal('business.result
   Entity,StoreSettings,CashResult,CashAdjustmentResult,CashPage,CashMovements,
   DraftResult,CompletionResult,
   ReversalResult,ClosureResult,ClosurePreview,
-  Type.Object({items:Type.Array(Entity,{maxItems:100})},closed),Type.Object({items:Type.Array(BalanceItem,{maxItems:100})},closed),Type.Object({items:Type.Array(Movement,{maxItems:100})},closed),Proposal,IpcSettings,TerminalSettings,
+  Type.Object({items:Type.Array(Entity,{maxItems:100})},closed),Type.Object({items:Type.Array(BalanceItem,{maxItems:100})},closed),Type.Object({items:Type.Array(Movement,{maxItems:100})},closed),Type.Object({rules:Type.Array(ReminderRule,{maxItems:1000}),occurrences:Type.Array(ReminderOccurrence,{maxItems:10000}),scope:Type.Optional(Type.String()),as_of:Type.Optional(UtcInstantSchema)},closed),Type.Object({rule:Type.Optional(ReminderRule),occurrence:Type.Optional(ReminderOccurrence),next:Type.Optional(ReminderOccurrence)},closed),Proposal,IpcSettings,TerminalSettings,
   Type.Object({items:Type.Array(Proposal,{maxItems:100})},closed),
   Type.Object({movement:Movement,balance:Balance},closed),CountResult,Balance]),meta:MetaSchema},closed);
 export function businessEnvelope(data:unknown,requestId:string){

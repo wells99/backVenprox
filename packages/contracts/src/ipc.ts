@@ -14,6 +14,9 @@ export const LocalDiagnosticsSchema = Type.Object({
 export const LocalErrorSchema = Type.Object({ type: Type.Literal('error'), error: ErrorSchema.properties.error }, { additionalProperties: false });
 export type LocalDiagnostics = Static<typeof LocalDiagnosticsSchema>;
 export const ipcCatalog = {
+  'receipts.getPreview':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'receiptText from authorized ReadService.sale',response:'ReceiptPreviewResponse'},
+  'receipts.requestPrint':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'ReceiptJournal.print',response:'ReceiptJobResponse'},
+  'receipts.getJob':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'ReceiptJournal.get scoped by sale',response:'ReceiptJobResponse'},
   'query.reportEvents':{dto:'readCommands',permission:'sales.read',use_case:'ReadService.events',response:'QueryResponse'},
   'catalog.get':{dto:'businessIpcCommands',permission:'catalog.read (+costs.read)',use_case:'CatalogService.get',response:'BusinessIpcResponse'},
   'query.sales':{dto:'readCommands',permission:'sales.read',use_case:'ReadService.sales',response:'QueryResponse'},

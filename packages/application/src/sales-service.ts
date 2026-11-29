@@ -19,7 +19,8 @@ export class SalesService extends BusinessBase {
   }
   private prices(items:DraftItem[],discount:number){const priced=priceSale(items,discount);if('error' in priced)throw businessError(priced.error);return priced;}
   private async resolve(tx:BusinessTransaction,context:BusinessContext,saleId:string,input:DraftInput){
-    if(!validMoney(input.discount_cents)||!Array.isArray(input.items)||input.items.length>50||new Set(input.items.map((line)=>line.id)).size!==input.items.length)throw businessError('INVALID_SALE_ITEMS');
+    if(!validMoney(input.discount_cents))throw businessError('INVALID_DISCOUNT','Informe um desconto válido em centavos inteiros.');
+    if(!Array.isArray(input.items)||input.items.length>50||new Set(input.items.map((line)=>line.id)).size!==input.items.length)throw businessError('INVALID_SALE_ITEMS');
     const note=input.note===null?null:catalogText(input.note,2000,true);if(input.note!==null&&!note)throw businessError('INVALID_NOTE');
     const customer=input.customer_id===null?undefined:await tx.business.customer(input.customer_id);if(input.customer_id!==null&&(!customer||!customer.active))throw businessError('CUSTOMER_UNAVAILABLE');
     const items:DraftItem[]=[];

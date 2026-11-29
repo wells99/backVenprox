@@ -9,6 +9,7 @@ export function catalogText(value:unknown,max=120,multiline=false):string|undefi
 }
 export const catalogSearchKey=(value:string)=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 export function validMoney(value: unknown): value is number { return typeof value==='number' && Number.isSafeInteger(value) && value>=0; }
+export function validPhone(value: string): boolean { return /^[0-9]+$/.test(value); }
 export function validQuantity(value: unknown, unit: Unit, allowNegative = false, allowZero = false): value is number {
   return typeof value==='number' && Number.isSafeInteger(value) && (allowNegative || value>=0) && (allowZero || value!==0)
     && (!['unit','box','pack'].includes(unit) || value%1000===0);

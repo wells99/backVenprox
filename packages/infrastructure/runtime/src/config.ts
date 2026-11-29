@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { isIP } from 'node:net';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
@@ -39,9 +40,19 @@ function common(env: Environment) {
 }
 
 export function loadApiConfig(env: Environment) {
-  const host = env.API_HOST ?? '127.0.0.1';
+  const host = env.API_HOST ?? (env.RENDER === 'true' ? '0.0.0.0' : '127.0.0.1');
   if (!/^[a-zA-Z0-9.:[\]-]+$/.test(host)) throw new ConfigurationError('API_HOST');
-  return { ...common(env), host, port: integer(env, 'API_PORT', 3333, 1, 65_535) };
+  const proxies = env.API_TRUST_PROXY;
+  let trustProxy: false | string[] = false;
+  if (proxies && proxies !== 'false') {
+    const addresses = proxies.split(',').map(value => value.trim());
+    for (const address of addresses) {
+      const [ip, bits, extra] = address.split('/'), family = isIP(ip!);
+      if (!family || extra !== undefined || (bits !== undefined && (!/^\d+$/.test(bits) || Number(bits) > (family === 4 ? 32 : 128)))) throw new ConfigurationError('API_TRUST_PROXY');
+    }
+    trustProxy = addresses;
+  }
+  return { ...common(env), host, port: integer({ ...env, API_PORT: env.API_PORT ?? env.PORT }, 'API_PORT', 3333, 1, 65_535), trustProxy: trustProxy as false | string[], webDistDir: env.WEB_DIST_DIR };
 }
 
 export function loadLocalConfig(env: Environment) {

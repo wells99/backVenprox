@@ -1,4 +1,6 @@
 import { sqliteMaintenanceMigration } from './016-maintenance.js';
+import { sqliteRemindersMigration } from './017-reminders.js';
+import { sqliteTerminalSessionMigration } from './018-terminal-session.js';
 import { sqliteQueryMigration } from './015-queries.js';
 import type { Migration } from '../../packages/infrastructure/persistence/src/shared.js';
 import { sqlitePublicationMigration } from './011-publication-protocol.js';
@@ -44,4 +46,4 @@ export const sqliteMigrations: readonly Migration[] = [
   sqliteJobsMigration,
   sqliteSyncCoordinatorMigration,
   sqliteQueryMigration,
-sqliteMaintenanceMigration];
+sqliteMaintenanceMigration,sqliteRemindersMigration,sqliteTerminalSessionMigration];

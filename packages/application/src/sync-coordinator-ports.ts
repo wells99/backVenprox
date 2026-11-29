@@ -18,4 +18,4 @@ export interface SyncGateway {
   changes(device:PairedDevice,after:string):Promise<ChangesPage>;push(device:PairedDevice,value:SyncEnvelope):Promise<SyncReceipt>;receipt(device:PairedDevice,id:string):Promise<SyncReceipt>;
   snapshot(device:PairedDevice):Promise<SnapshotManifest>;manifest(device:PairedDevice,id:string):Promise<SnapshotManifest>;page(device:PairedDevice,id:string,page:number):Promise<SnapshotPage>;
 }
-export interface SyncCoordinatorDependencies extends Omit<LocalSyncDependencies,'unitOfWork'> {unitOfWork:UnitOfWork<CoordinatorTransaction>;gateway:SyncGateway;device:()=>Promise<PairedDevice|undefined>;proof:(authorizationId:string)=>Promise<string|undefined>;maxOperations?:number;maxPages?:number}
+export interface SyncCoordinatorDependencies extends Omit<LocalSyncDependencies,'unitOfWork'> {unitOfWork:UnitOfWork<CoordinatorTransaction>;gateway:SyncGateway;device:()=>Promise<PairedDevice|undefined>;proof:(authorizationId:string)=>Promise<string|undefined>;maxOperations?:number;maxPages?:number;schemaVersion?:number}

@@ -1,6 +1,6 @@
 import { BusinessBase, businessError, businessConflict, versionConflict } from './business-base.js';
 import type { BusinessContext, BusinessTransaction, Category, Customer, CustomerInput, CustomerPatch, Entity, EntityKind, Product, ProductInput, ProductPatch, SettingsPatch, StoreSettings } from './business-ports.js';
-import { catalogSearchKey, catalogText, units, validMoney } from '../../domain/src/catalog-stock.js';
+import { catalogSearchKey, catalogText, units, validMoney, validPhone } from '../../domain/src/catalog-stock.js';
 import { idCursor } from '../../domain/src/cursors.js';
 import { ApplicationError } from './application-error.js';
 
@@ -22,6 +22,7 @@ export class CatalogService extends BusinessBase {
   private customerInput(input:CustomerInput):CustomerInput {
     const phone=input.phone===undefined?undefined:input.phone===null?null:text(input.phone,40);
     const email=input.email===undefined?undefined:input.email===null?null:text(input.email,254);
+    if(phone&&!validPhone(phone))throw businessError('INVALID_PHONE','O telefone deve conter somente números.');
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw businessError('INVALID_EMAIL');
     return {name:text(input.name),...(phone===undefined?{}:{phone}),...(email===undefined?{}:{email}),...(input.active===undefined?{}:{active:input.active})};
   }
@@ -54,7 +55,8 @@ export class CatalogService extends BusinessBase {
     const result=await this.transaction((tx)=>this.replay(tx,context,intention,{kind:'category.update',id,version,patch:normalized},async()=>{
       const base=await this.entity(tx,'categories',id) as Category;if(base.version!==version&&!this.deps.local)throw versionConflict(base.version,version);
       const value={...base,...normalized,search_key:catalogSearchKey(normalized.name??base.name),version:version+1};
-      if(this.deps.local)return this.propose(tx,context,intention,'categories',id,base,value,version);
+      if(this.deps.local&&base.version!==version)return this.propose(tx,context,intention,'categories',id,base,value,version);
+      if(this.deps.local){await tx.business.saveCategory(value);await this.event(tx,context,intention,'category.updated.v1',{base_version:base.version,category:value});return value;}
       await tx.business.saveCategory(value);await this.event(tx,context,intention,'category.updated.v1',{base_version:version,category:value});return value;
     }));return this.projectResult(result,context);
   }
@@ -66,7 +68,7 @@ export class CatalogService extends BusinessBase {
       const value:Product={id,store_id:this.deps.storeId,name:normalized.name,search_key:catalogSearchKey(normalized.name),internal_code:normalized.internal_code,
         code_key:normalized.internal_code.toUpperCase(),unit:normalized.unit,price_cents:normalized.price_cents,cost_cents:normalized.cost_cents??null,category_id:normalized.category_id??null,active:normalized.active??true,version:1,barcodes:normalized.barcodes??[]};
       await this.constraints(tx,value);
-      if(this.deps.local)return this.propose(tx,context,intention,'products',id,null,value);
+      if(this.deps.local){await tx.business.saveProduct(value);await this.event(tx,context,intention,'product.created.v1',{product:value});return value;}
       await tx.business.saveProduct(value);await this.event(tx,context,intention,'product.created.v1',{product:value});return value;
     }));return this.projectResult(result,context);
   }
@@ -79,7 +81,8 @@ export class CatalogService extends BusinessBase {
         const normalized=this.productInput({...base,...patch});
         const value:Product={...base,...normalized,cost_cents:normalized.cost_cents??null,category_id:normalized.category_id??null,barcodes:normalized.barcodes??[],code_key:normalized.internal_code.toUpperCase(),search_key:catalogSearchKey(normalized.name),version:version+1};
         await this.constraints(tx,value,base);
-        if(this.deps.local)return this.propose(tx,context,intention,'products',id,base,value,version);
+        if(this.deps.local&&base.version!==version)return this.propose(tx,context,intention,'products',id,base,value,version);
+        if(this.deps.local){await tx.business.saveProduct(value);await this.event(tx,context,intention,'product.updated.v1',{base_version:base.version,product:value});return value;}
         await tx.business.saveProduct(value);await this.event(tx,context,intention,'product.updated.v1',{base_version:version,product:value});return value;
       });return this.projectResult(raw,context);
     });
@@ -91,7 +94,7 @@ export class CatalogService extends BusinessBase {
         if(await tx.business.customer(id))throw businessConflict('ENTITY_ID_IN_USE');
         const value:Customer={id,store_id:this.deps.storeId,name:normalized.name,search_key:catalogSearchKey(normalized.name),phone:normalized.phone??null,email:normalized.email??null,active:normalized.active??true,version:1,confirmation_state:this.deps.local?'local_pending':'confirmed'};
         await tx.business.saveCustomer(value);
-        if(this.deps.local)return this.propose(tx,context,intention,'customers',id,null,value);
+        if(this.deps.local){await this.event(tx,context,intention,'customer.created.v1',{customer:value});return value;}
         await this.event(tx,context,intention,'customer.created.v1',{customer:value});return value;
       });return this.projectResult(result,context);
     });
@@ -102,7 +105,8 @@ export class CatalogService extends BusinessBase {
       const raw=await this.replay(tx,context,intention,{kind:'customer.update',id,version,patch},async()=>{
         const base=await this.entity(tx,'customers',id) as Customer;if(base.version!==version&&!this.deps.local)throw versionConflict(base.version,version);
         const normalized=this.customerInput({...base,...patch}),value:Customer={...base,...normalized,phone:normalized.phone??null,email:normalized.email??null,search_key:catalogSearchKey(normalized.name),version:version+1};
-        if(this.deps.local)return this.propose(tx,context,intention,'customers',id,base,value,version);
+        if(this.deps.local&&base.version!==version)return this.propose(tx,context,intention,'customers',id,base,value,version);
+        if(this.deps.local){await tx.business.saveCustomer(value);await this.event(tx,context,intention,'customer.updated.v1',{base_version:base.version,customer:value});return value;}
         await tx.business.saveCustomer(value);await this.event(tx,context,intention,'customer.updated.v1',{base_version:version,customer:value});return value;
       });return this.projectResult(raw,context);
     });
@@ -141,11 +145,12 @@ export class CatalogService extends BusinessBase {
       });return this.projectResult(result,context);
     });
   }
-  async changeTerminalSettings(context:BusinessContext,intention:string,version:number,printing:false){
+  async changeTerminalSettings(context:BusinessContext,intention:string,version:number,printing:false,sessionHours?:number){
     this.authorize(context,'settings.manage');if(!this.deps.local||printing!==false)throw businessError('PRINTING_NOT_IMPLEMENTED');
-    return this.transaction((tx)=>this.replay(tx,context,intention,{kind:'terminal.settings',version,printing},async()=>{
+    if(sessionHours!==undefined&&(!Number.isInteger(sessionHours)||sessionHours<1||sessionHours>24))throw businessError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.');
+    return this.transaction((tx)=>this.replay(tx,context,intention,{kind:'terminal.settings',version,printing,...(sessionHours!==undefined?{sessionHours}:{})},async()=>{
       const base=await tx.business.terminalSettings(this.deps.deviceId);if(base.version!==version)throw businessConflict('VERSION_CONFLICT');
-      const value={...base,version:version+1,automatic_printing:printing};await tx.business.saveTerminalSettings(value);await this.event(tx,context,intention,'terminal.settings.updated.v1',{settings:value});return value;
+      const value={...base,version:version+1,automatic_printing:printing,...(sessionHours!==undefined?{session_hours:sessionHours}:{})};await tx.business.saveTerminalSettings(value);await this.event(tx,context,intention,'terminal.settings.updated.v1',{settings:value});return value;
     }));
   }
 }

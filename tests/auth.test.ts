@@ -57,7 +57,15 @@ test('B04 HTTP/MySQL real: setup único, sessões, CSRF, usuários, convites, te
       const [rows] = await connection.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM auth_users'); assert.equal(Number(rows[0]!.n),1);
       assert.equal((await app.inject({method:'POST',url:'/api/v1/setup/activate',headers:origin,payload:body})).statusCode,403);
       assert.equal((await login('owner',password.trim())).statusCode,401);
-      const signedIn = await login(); assert.equal(signedIn.statusCode,200); ownerHeaders = sessionHeaders(signedIn);
+      const signedIn = await login(); assert.equal(signedIn.statusCode,200);
+      const firstTerminalId=randomUUID();
+      const firstTerminal=await app.inject({method:'POST',url:'/api/v1/auth/login',headers:origin,payload:{login:'owner',password,device_id:firstTerminalId}});
+      assert.equal(firstTerminal.statusCode,200); assert.equal(firstTerminal.json().data.context.device_id,firstTerminalId);
+      assert.equal(firstTerminal.json().data.device.device_id,firstTerminalId); assert.equal(firstTerminal.json().data.device.code,'CX01');
+      assert.equal(firstTerminal.body.includes('device_credential'),true); ownerHeaders = sessionHeaders(firstTerminal);
+      const additional=await app.inject({method:'POST',url:'/api/v1/auth/login',headers:origin,payload:{login:'owner',password,device_id:randomUUID()}});
+      assert.equal(additional.statusCode,403); assert.equal(additional.json().error.code,'DEVICE_INVITATION_REQUIRED');
+      assert.equal((await app.inject({method:'POST',url:'/api/v1/auth/login',headers:origin,payload:{login:'owner',password,device_id:firstTerminalId}})).json().error.code,'DEVICE_RECOVERY_REQUIRED');
       for (const cookie of signedIn.cookies) { assert.equal(cookie.httpOnly,true); assert.equal(cookie.secure,true); assert.equal(cookie.sameSite,'Strict'); }
       assert.equal(signedIn.body.includes('password_hash'),false); assert.equal(signedIn.body.includes('refresh_hash'),false);
     });
@@ -78,7 +86,7 @@ test('B04 HTTP/MySQL real: setup único, sessões, CSRF, usuários, convites, te
       const invitation = await app.inject({method:'POST',url:'/api/v1/admin/devices/invitations',headers:ownerHeaders!,payload:{}}); assert.equal(invitation.statusCode,201);
       deviceId = randomUUID();
       const enrolled = await app.inject({method:'POST',url:'/api/v1/devices/enroll',headers:origin,payload:{invitation_token:invitation.json().data.invitation_token,device_id:deviceId}});
-      assert.equal(enrolled.statusCode,201); assert.equal(enrolled.json().data.code,'CX01'); credential = enrolled.json().data.device_credential;
+      assert.equal(enrolled.statusCode,201); assert.equal(enrolled.json().data.code,'CX02'); credential = enrolled.json().data.device_credential;
       assert.equal((await app.inject({method:'POST',url:'/api/v1/devices/enroll',headers:origin,payload:{invitation_token:invitation.json().data.invitation_token,device_id:randomUUID()}})).statusCode,403);
       assert.equal((await app.inject({url:'/api/v1/admin/users',headers:{authorization:`Bearer ${credential}`}})).statusCode,401);
       const listed = await app.inject({url:'/api/v1/admin/devices',headers:ownerHeaders!}); assert.equal(listed.body.includes(credential),false);
@@ -149,7 +157,7 @@ test('B04 HTTP/MySQL real: setup único, sessões, CSRF, usuários, convites, te
       const invitation=await service.invitation(owner.access);
       const gateway=identityGateway(address);
       const paired=await gateway.enroll(invitation.invitation_token,randomUUID());
-      const result=await gateway.login('owner',password,paired);
+      const result=await gateway.login('owner',password,paired,paired.device_id);
       assert.ok(result.device.session?.cookies.includes('venprox_refresh=')); assert.equal(result.device.offline_enabled,true);
       const grant=crypto.verifyGrant(result.authorization!,paired.grant_public_key); assert.equal(grant.device_id,paired.device_id);
       await gateway.logout(result.device);

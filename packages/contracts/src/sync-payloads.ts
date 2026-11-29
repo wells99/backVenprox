@@ -4,6 +4,7 @@ import { UuidSchema as uuid, CentsSchema as cents, UtcInstantSchema as instant }
 import { Movement, Product, Category, Customer, StoreSettings } from './catalog-stock.js';
 import { CashMovement } from './cash.js';
 import { SaleCompletedEvent } from './sales.js';
+import { ReminderRule, ReminderOccurrence } from './reminders.js';
 import { CashClosedEvent, SaleReversedEvent } from './reversals.js';
 const closed={additionalProperties:false},version=Type.Integer({minimum:1}),context=Type.String();
 const rawStock=Type.Object({...Movement.properties,store_id:uuid,authorization_context:context,unit_cost_cents:Type.Union([cents,Type.Null()])},closed);
@@ -22,8 +23,17 @@ const schemas={
   'stock.entry.v1':Type.Object({movement:rawStock},closed),
   'stock.count.v1':Type.Object({product_id:uuid,counted_milli:cents,expected_version:Type.Integer({minimum:0}),reason:Type.String(),movement:Type.Union([rawStock,Type.Null()])},closed),
   'stock.projection.rebuilt.v1':Type.Object({previous:balance,balance},closed),
+  'product.created.v1':Type.Object({product:rawProduct},closed),
+  'product.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),product:rawProduct},closed),
+  'category.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),category:rawCategory},closed),
   'customer.created.v1':Type.Object({customer:rawCustomer},closed),
-  'terminal.settings.updated.v1':Type.Object({settings:Type.Object({store_id:uuid,device_id:uuid,version,automatic_printing:Type.Literal(false)},closed)},closed),
+  'customer.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),customer:rawCustomer},closed),
+  'bill_reminder.created.v1':Type.Object({rule:ReminderRule,occurrence:ReminderOccurrence},closed),
+  'bill_reminder.updated.v1':Type.Object({base_rule_version:Type.Integer({minimum:1}),base_occurrence_version:Type.Integer({minimum:1}),rule:ReminderRule,occurrence:ReminderOccurrence},closed),
+  'bill_reminder.stopped.v1':Type.Object({base_version:Type.Integer({minimum:1}),rule:ReminderRule},closed),
+  'reminder_occurrence.postponed.v1':Type.Object({base_version:Type.Integer({minimum:1}),occurrence:ReminderOccurrence},closed),
+  'reminder_occurrence.resolved.v1':Type.Object({base_version:Type.Integer({minimum:1}),rule:ReminderRule,occurrence:ReminderOccurrence,next:Type.Optional(ReminderOccurrence)},closed),
+  'terminal.settings.updated.v1':Type.Object({settings:Type.Object({store_id:uuid,device_id:uuid,version,automatic_printing:Type.Literal(false),session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24}))},closed)},closed),
 };
 export function validateSyncPayload(type:string,payloadVersion:number,payload:unknown):boolean {
   if(payloadVersion!==1)return false;

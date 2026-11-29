@@ -26,7 +26,10 @@ export class SyncService {
   }
   private permission(type:string,payload:unknown):Permission|undefined {
     if(type==='customers.proposal.v1'){const p=payload as {base_version:number;proposal:{confirmation_state?:string}};if(p.base_version===0&&p.proposal.confirmation_state==='local_pending')return 'sales.create';}
-    if(type==='cash.opened')return 'cash.open';if(type==='cash.closed')return 'cash.close';if(type==='cash.movement_recorded')return 'cash.adjust';if(type==='sale.completed'||type==='customer.created.v1')return 'sales.create';if(type==='sale.reversed')return 'sales.reverse';if(type==='stock.projection.rebuilt.v1')return 'recovery.manage';if(type.startsWith('stock.'))return 'stock.adjust';if(type.startsWith('settings.')||type==='terminal.settings.updated.v1')return 'settings.manage';if(/^(products|categories|customers)\.proposal/.test(type))return 'catalog.write';return undefined;
+    if(type.startsWith('bill_reminder.')||type.startsWith('reminder_occurrence.'))return 'settings.manage';
+    if(type==='customer.created.v1')return 'sales.create';
+    if(/^(product|category|customer)\.(created|updated)\.v1$/.test(type))return 'catalog.write';
+    if(type==='cash.opened')return 'cash.open';if(type==='cash.closed')return 'cash.close';if(type==='cash.movement_recorded')return 'cash.adjust';if(type==='sale.completed')return 'sales.create';if(type==='sale.reversed')return 'sales.reverse';if(type==='stock.projection.rebuilt.v1')return 'recovery.manage';if(type.startsWith('stock.'))return 'stock.adjust';if(type.startsWith('settings.')||type==='terminal.settings.updated.v1')return 'settings.manage';if(/^(products|categories|customers)\.proposal/.test(type))return 'catalog.write';return undefined;
   }
   async validateOrigin(tx:SyncTransaction,e:SyncEnvelope){
     const c=e.origin_authorization.context,time=Date.parse(e.occurred_at_device),start=Date.parse(c.authorized_at),end=Date.parse(c.expires_at),permission=this.permission(e.type,e.payload);
@@ -37,7 +40,7 @@ export class SyncService {
       let signed;try{signed=this.deps.verifyOriginSignature(e.origin_authorization.signature??'');}catch{throw new SyncRejection('quarantined','ORIGIN_SIGNATURE_INVALID');}
       const grant=evidence.grant;if(this.deps.hashValue(signed)!==this.deps.hashValue(c)||!grant||grant.user_id!==c.user_id||grant.device_id!==e.device_id||grant.permissions_version!==c.permissions_version||grant.issued_at!==c.authorized_at||grant.expires_at!==c.expires_at||grant.revoked_at!==null&&Date.parse(grant.revoked_at)<=time)throw new SyncRejection('quarantined','ORIGIN_AUTHORIZATION_UNPROVEN');return;
     }
-    const knownWindow=evidence.authorizations.some((a)=>a.permissions_version===c.permissions_version&&Date.parse(a.occurred_at)<=start+1000&&end<=Date.parse(a.occurred_at)+901000);
+    const knownWindow=evidence.authorizations.some((a)=>a.permissions_version===c.permissions_version&&Date.parse(a.occurred_at)<=start+1000&&end<=Date.parse(a.occurred_at)+86401000);
     if(e.origin_authorization.signature!==null||evidence.session_user_id!==c.user_id||evidence.user_version!==c.permissions_version||!evidence.session_expires||end>Date.parse(evidence.session_expires)||evidence.session_revoked_at!==null&&Date.parse(evidence.session_revoked_at)<=time||!knownWindow||this.deps.hashValue([...c.permissions].sort())!==this.deps.hashValue([...evidence.permissions].sort()))throw new SyncRejection('quarantined','ORIGIN_AUTHORIZATION_UNPROVEN');
   }
   private async receive(credential:string,e:SyncEnvelope):Promise<SyncReceipt>{return this.run(credential,async(tx,device)=>{

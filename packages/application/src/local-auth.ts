@@ -14,14 +14,14 @@ export interface LocalIdentityCache {
 }
 export interface RemoteIdentityGateway {
   enroll(token: string, deviceId: string): Promise<PairedDevice>;
-  login(login: string, password: string, device: PairedDevice): Promise<{ context: AuthorizedContext; device: PairedDevice; authorization?: string }>;
+  login(login: string, password: string, device: PairedDevice | undefined, deviceId: string, sessionHours?:number): Promise<{ context: AuthorizedContext; device: PairedDevice; authorization?: string }>;
   logout(device: PairedDevice): Promise<void>;
 }
 export class LocalAuthService {
   private current: { context: AuthorizedContext; login: string } | undefined;
   private readonly dummyHash: Promise<string>;
   constructor(private readonly options: { storeId: string; deviceId: string; cache: LocalIdentityCache; gateway: RemoteIdentityGateway;
-    crypto: Pick<AuthCrypto,'hashPassword'|'verifyPassword'|'verifyGrant'>; clock: Clock }) { this.dummyHash = options.crypto.hashPassword('offline-dummy-not-an-account'); }
+    crypto: Pick<AuthCrypto,'hashPassword'|'verifyPassword'|'verifyGrant'>; clock: Clock; sessionHours?:()=>Promise<number> }) { this.dummyHash = options.crypto.hashPassword('offline-dummy-not-an-account'); }
   private now() { return this.options.clock.now().toISOString(); }
   private scope(device: PairedDevice) {
     if (device.store_id !== this.options.storeId || device.device_id !== this.options.deviceId) throw new ApplicationError('DEVICE_SCOPE_MISMATCH', 'Terminal pertence a outra instalação.', 'forbidden');
@@ -44,13 +44,16 @@ export class LocalAuthService {
       ...(device ? { code: device.code } : {}), offline_enabled: device?.offline_enabled ?? false };
   }
   async loginOnline(login: string, password: string) {
-    const device = await this.paired();
-    const result = await this.options.gateway.login(login, password, device);
+    const device = await this.options.cache.device();
+    if(device)this.scope(device);
+    const sessionHours=await this.options.sessionHours?.()??1;
+    if(!Number.isInteger(sessionHours)||sessionHours<1||sessionHours>24)throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');
+    const result = await this.options.gateway.login(login, password, device, this.options.deviceId,sessionHours);
     this.scope(result.device);
     if (result.context.store_id !== this.options.storeId) throw new ApplicationError('AUTH_SCOPE_MISMATCH', 'Escopo inválido.', 'forbidden');
     await this.options.cache.saveDevice(result.device);
     if (result.authorization) {
-      const context = this.options.crypto.verifyGrant(result.authorization, device.grant_public_key);
+      const context = this.options.crypto.verifyGrant(result.authorization, result.device.grant_public_key);
       if (context.user_id !== result.context.user_id || context.store_id !== this.options.storeId || context.device_id !== this.options.deviceId || context.expires_at <= this.now()) throw new ApplicationError('OFFLINE_AUTHORIZATION_INVALID', 'Autorização inválida.', 'forbidden');
       await this.options.cache.saveGrant({ user_id: context.user_id, login_key: login, password_hash: await this.options.crypto.hashPassword(password), authorization: result.authorization }, this.now());
     }
@@ -82,9 +85,9 @@ export class LocalAuthService {
     this.current = undefined;
     const device = await this.options.cache.device();
     if (device?.session) {
-      try { await this.options.gateway.logout(device); } catch { /* Logout local não depende de rede; expiração remota continua limitada. */ }
       const { session: _session, ...paired } = device;
       await this.options.cache.saveDevice(paired);
+      void this.options.gateway.logout(device).catch(()=>{ /* A saída local já foi concluída; a sessão remota conserva seu prazo absoluto. */ });
     }
     return { ok: true as const };
   }

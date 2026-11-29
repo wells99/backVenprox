@@ -10,7 +10,7 @@ export interface SnapshotRecord {table:string;value:Record<string,unknown>}
 export interface SnapshotPage {page:number;checksum:string;records:SnapshotRecord[]}
 export interface SnapshotManifest {
   id:string;store_id:string;device_id:string;kind:SnapshotKind;state:'ready'|'expired';cut_cursor:string;
-  created_at:string;expires_at:string;schema_version:11|14;protocol_version:1;event_version:1|2;device_received_seq?:string;
+  created_at:string;expires_at:string;schema_version:11|14|17;protocol_version:1;event_version:1|2;device_received_seq?:string;
   modules:Record<string,number>;counts:Record<string,number>;pages:{page:number;checksum:string;records:number}[];
   checksum:string;bytes:number;capture_ms:number;
 }

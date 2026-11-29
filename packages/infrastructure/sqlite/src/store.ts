@@ -189,6 +189,9 @@ export class SqliteStore {
 export async function openLocalPersistence(path: string, identity: DatabaseIdentity) {
   const store = SqliteStore.open(path, identity);
   try {
+    // Atualizações de terminal precisam avançar o SQLite antes de validar o
+    // schema atual. migrate() cria uma cópia verificada antes de qualquer DDL.
+    await store.migrate();
     store.assertReady();
     const repository: RuntimeDiagnosticsRepository = { inspect: () => {
       const status = store.status();

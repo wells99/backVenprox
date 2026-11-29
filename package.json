@@ -60,7 +60,10 @@
     "probe:deployment": "node --use-system-ca --env-file=.env.remote --env-file=.env.b04 --import tsx scripts/probe-deployment.ts",
     "desktop:run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-desktop.ps1",
     "test:desktop": "node scripts/test-installed-package.mjs",
-    "test:sales-ui": "node --env-file=.env.b03 --import tsx --test tests/sales-ui-regression.test.ts"
+    "test:sales-ui": "node --env-file=.env.b03 --import tsx --test tests/sales-ui-regression.test.ts",
+    "start:render": "node --use-system-ca dist/apps/api/src/main.js",
+    "package:installer:windows": "npm run package:desktop:windows && node scripts/package-installer.mjs",
+    "test:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-installer.ps1"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.5",

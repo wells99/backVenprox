@@ -1,4 +1,5 @@
 import { mysqlMaintenanceMigration } from './016-maintenance.js';
+import { mysqlRemindersMigration } from './017-reminders.js';
 import { mysqlQueryMigration } from './015-queries.js';
 import type { Migration } from '../../packages/infrastructure/persistence/src/shared.js';
 import { mysqlPublicationMigration } from './011-publication.js';
@@ -46,4 +47,4 @@ export const mysqlMigrations: readonly Migration[] = [
   mysqlJobsMigration,
   mysqlSyncResolutionsMigration,
   mysqlQueryMigration,
-mysqlMaintenanceMigration];
+mysqlMaintenanceMigration,mysqlRemindersMigration];

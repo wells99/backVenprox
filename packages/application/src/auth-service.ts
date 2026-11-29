@@ -59,7 +59,8 @@ export class AuthService {
       return publicUser(user);
     });
   }
-  async login(login: string, password: string, ip: string) {
+  async login(login: string, password: string, ip: string, firstDeviceId?: string,sessionHours=1) {
+    if(!Number.isInteger(sessionHours)||sessionHours<1||sessionHours>24)throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');
     const candidate = await this.deps.unitOfWork.run(async ({ auth }) => {
       const allowedIp = await this.reserve(auth, `login-ip:${ip}`, 30);
       if(!allowedIp)return {limited:true,user:undefined};
@@ -75,10 +76,24 @@ export class AuthService {
       const user = await tx.auth.user(candidate.user!.id);
       if (!user?.active || user.password_hash !== candidate.user!.password_hash || user.version !== candidate.user!.version) throw invalid();
       const session: AuthSession = { id: sessionId, store_id: this.deps.storeId, user_id: user.id, access_hash: this.deps.crypto.digest(access), refresh_hash: this.deps.crypto.digest(refresh),
-        csrf_hash: this.deps.crypto.digest(csrf), access_expires: this.after(900), refresh_expires: this.after(604800), revoked_at: null };
-      await tx.auth.saveSession(session); const context=await this.context(tx.auth,session); await this.audit(tx, 'auth.login',undefined,undefined,context);
+        csrf_hash: this.deps.crypto.digest(csrf), access_expires: this.after(sessionHours*3600), refresh_expires: this.after(604800), revoked_at: null };
+      await tx.auth.saveSession(session); let context=await this.context(tx.auth,session); let device: { device_id:string;store_id:string;code:string;device_credential:string;grant_public_key:string }|undefined;
+      if(firstDeviceId){
+        if(!context.permissions.includes('devices.manage'))throw new ApplicationError('PERMISSION_DENIED','Somente um administrador pode preparar o primeiro terminal.','forbidden');
+        if(await tx.auth.device(firstDeviceId))throw new ApplicationError('DEVICE_RECOVERY_REQUIRED','Este terminal já possui registro. Consulte o administrador para recuperar o pareamento.','conflict');
+        if((await tx.auth.devices()).length)throw new ApplicationError('DEVICE_INVITATION_REQUIRED','Esta loja já possui terminais. Use um convite de pareamento do administrador.','forbidden');
+        const installation=await tx.auth.installation();
+        if(!installation.activated_at)throw denied();
+        const credential=this.deps.crypto.token(),code=`CX${String(installation.next_device_code).padStart(2,'0')}`;
+        device={device_id:firstDeviceId,store_id:this.deps.storeId,code,device_credential:credential,grant_public_key:this.deps.crypto.publicKey()};
+        await tx.auth.saveDevice({id:firstDeviceId,store_id:this.deps.storeId,code,credential_hash:this.deps.crypto.digest(credential),active:true,version:1});
+        await tx.auth.saveInstallation({...installation,next_device_code:installation.next_device_code+1});
+        context={...context,device_id:firstDeviceId};
+        await this.audit(tx,'device.first_terminal_bootstrapped',undefined,firstDeviceId,{authorization_id:session.id,authorization_origin:'online',user_id:user.id,permissions_version:user.permissions_version});
+      }
+      await this.audit(tx, 'auth.login',undefined,undefined,context);
       await tx.auth.saveLimit({ bucket: this.deps.crypto.digest(`login-user:${login}`), store_id: this.deps.storeId, attempts: 0, window_started: this.now() });
-      return { access, refresh, csrf, user: publicUser(user), context };
+      return { access, refresh, csrf, user: publicUser(user), context, ...(device?{device}:{}) };
     });
   }
   async checkCsrf(access: string, csrf: string, refresh = false) {
@@ -94,7 +109,9 @@ export class AuthService {
       if (!session || session.revoked_at || session.refresh_expires <= this.now() || session.csrf_hash !== this.deps.crypto.digest(csrf)) throw denied();
       const user = await tx.auth.user(session.user_id);
       if (!user?.active) throw denied();
-      const replacement = { ...session, access_hash: this.deps.crypto.digest(accessToken), refresh_hash: this.deps.crypto.digest(refreshToken), csrf_hash: this.deps.crypto.digest(csrfToken), access_expires: this.after(900) };
+      // Refresh rotates transport tokens without extending the login's absolute deadline.
+      if(session.access_expires<=this.now())throw denied();
+      const replacement = { ...session, access_hash: this.deps.crypto.digest(accessToken), refresh_hash: this.deps.crypto.digest(refreshToken), csrf_hash: this.deps.crypto.digest(csrfToken) };
       await tx.auth.saveSession(replacement); const context=await this.context(tx.auth,replacement); await this.audit(tx, 'auth.refreshed',undefined,undefined,context);
       return { access: accessToken, refresh: refreshToken, csrf: csrfToken, user: publicUser(user), context };
     });

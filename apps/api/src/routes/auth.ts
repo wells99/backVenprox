@@ -44,17 +44,17 @@ export async function registerAuthRoutes(scope: FastifyInstance, options: AuthHt
     const user = await service.activate({ ...normalizeIdentity(request.body), store_name: normalizeName(request.body.store_name) }, request.ip);
     return reply.code(201).send(wrap(user, request));
   });
-  router.post('/api/v1/auth/login', { preHandler: mutation, schema: { ...base('login', 'Sessão web por cookies HttpOnly/SameSite; Secure em produção. Limites persistentes por IP/login, erro genérico sem enumeração. Retorna nonce CSRF, nunca tokens de sessão no JSON.', true), body: contracts.LoginBody,
+  router.post('/api/v1/auth/login', { preHandler: mutation, schema: { ...base('login', 'Login web normal. Um login Windows pode incluir device_id: somente o primeiro terminal de uma loja sem qualquer terminal registrado pode ser criado por administrador; terminais seguintes exigem convite. A credencial de terminal é devolvida uma única vez.', true), body: contracts.LoginBody,
     response: { ...errors, 200: contracts.AuthResponse } } }, async (request, reply) => {
-    const result = await service.login(normalizeLoginKey(request.body.login), request.body.password, request.ip);
-    reply.setCookie('venprox_access', result.access, { ...cookieOptions, maxAge: 900 });
+    const result = await service.login(normalizeLoginKey(request.body.login), request.body.password, request.ip, request.body.device_id,request.body.session_hours??1);
+    reply.setCookie('venprox_access', result.access, { ...cookieOptions, maxAge: Math.max(0,Math.floor((Date.parse(result.context.expires_at)-Date.parse(result.context.authorized_at))/1000)) });
     reply.setCookie('venprox_refresh', result.refresh, { ...cookieOptions, maxAge: 604800 });
-    return wrap({ user: result.user, context: contextDto(result.context), csrf_token: result.csrf }, request);
+    return wrap({ user: result.user, context: contextDto(result.context), csrf_token: result.csrf, ...('device' in result ? { device: result.device } : {}) }, request);
   });
   router.post('/api/v1/auth/refresh', { preHandler: mutation, schema: { ...base('refreshSession', 'Rotaciona acesso, refresh e CSRF; refresh é de uso único, com validade absoluta de sete dias. Exige Origin e X-CSRF-Token. Não é janela offline.'), body: contracts.EmptyBody,
     response: { ...errors, 200: contracts.AuthResponse } } }, async (request, reply) => {
     const result = await service.refresh(request.cookies.venprox_refresh ?? '', String(request.headers['x-csrf-token'] ?? ''));
-    reply.setCookie('venprox_access', result.access, { ...cookieOptions, maxAge: 900 }); reply.setCookie('venprox_refresh', result.refresh, { ...cookieOptions, maxAge: 604800 });
+    reply.setCookie('venprox_access', result.access, { ...cookieOptions, maxAge: Math.max(0,Math.floor((Date.parse(result.context.expires_at)-Date.parse(result.context.authorized_at))/1000)) }); reply.setCookie('venprox_refresh', result.refresh, { ...cookieOptions, maxAge: 604800 });
     return wrap({ user: result.user, context: contextDto(result.context), csrf_token: result.csrf }, request);
   });
   router.post('/api/v1/auth/logout', { preHandler: mutation, schema: { ...base('logout', 'Revoga a sessão no servidor e apaga os cookies. Exige Origin e CSRF.'), body: contracts.EmptyBody, response: { ...errors, 200: contracts.OkResponse } } }, async (request, reply) => {

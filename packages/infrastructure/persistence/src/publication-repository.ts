@@ -10,13 +10,13 @@ export function publicationValue(value:unknown):unknown {
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!privateFields.has(key)).map(([key,item])=>[key,publicationValue(item)]));
   return value;
 }
-export const snapshotLimits={records:5000,bytes:4*1024*1024,milliseconds:2000,pageRecords:100,pageBytes:256*1024};
-const initial=['categories','products','product_barcodes','customers','store_settings','auth_roles','auth_users','stock_balances','server_sync_resolutions'];
+export const snapshotLimits={records:5000,bytes:4*1024*1024,milliseconds:6000,pageRecords:100,pageBytes:256*1024};
+const initial=['categories','products','product_barcodes','customers','store_settings','bill_reminders','reminder_occurrences','auth_roles','auth_users','stock_balances','server_sync_resolutions'];
 const operational=[...initial,'auth_devices','stock_movements','cash_sessions','cash_movements','sales','sale_items','sale_payments','sale_reversals','reversal_items','refund_payments','cash_closures','server_device_state','server_session_frontiers','server_cash_reconciliations','server_catalog_proposals','audit_log'];
-const safeColumns:Record<string,string>={auth_users:'id,store_id,name,role,active,permissions_version,version',auth_devices:'id,store_id,code,active,version',auth_roles:'store_id,role,permissions,version',server_sync_resolutions:"id,store_id,operation_id,JSON_UNQUOTE(JSON_EXTRACT(result_json,'$.outcome')) AS outcome"};
+const safeColumns:Record<string,string>={auth_users:'id,store_id,name,role,active,permissions_version,version',auth_devices:'id,store_id,code,active,version',auth_roles:'store_id,role,permissions,version',bill_reminders:'id,store_id,description,amount_cents,anchor_at,time_zone,frequency,interval_value AS `interval`,active,generation,version',server_sync_resolutions:"id,store_id,operation_id,JSON_UNQUOTE(JSON_EXTRACT(result_json,'$.outcome')) AS outcome"};
 export function publicationRepository(sql:BusinessSql,storeId:string):PublicationRepository {
   let barrierStarted=0;
-  const limitError=()=>new ApplicationError('SNAPSHOT_LIMIT_EXCEEDED','Captura excede 5.000 registros, 4 MiB ou 2 segundos. Capturas maiores dependem de B13.','content');
+  const limitError=()=>new ApplicationError('SNAPSHOT_LIMIT_EXCEEDED','Captura excede 5.000 registros, 4 MiB ou 6 segundos. Capturas maiores dependem de B13.','content');
   async function state(){const row=(await sql.all('SELECT cursor_value,retention_floor FROM store_sync_sequence WHERE store_id=?',[storeId]))[0];return {cursor:String(row?.cursor_value??'0'),floor:String(row?.retention_floor??'0')};}
   return {
     lock:async()=>{await sql.all('SELECT store_id FROM instance_identity WHERE store_id=? FOR UPDATE',[storeId]);barrierStarted=performance.now();await sql.run('INSERT INTO store_sync_sequence(store_id) VALUES(?) ON DUPLICATE KEY UPDATE store_id=store_id',[storeId]);await state();},

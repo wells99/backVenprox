@@ -12,7 +12,7 @@ import { assertIdentity, assertUuid, checksum, maxSequence, translatePersistence
 type History = RowDataPacket & { version: number; checksum: string; state: string; step: number };
 export class MysqlStore {
   // Per-process diagnostics only; never an accounting/idempotency source.
-  readonly metrics={commits:0,transaction_failures:0,deadlock_retries:0};
+  readonly metrics={commits:0,transaction_failures:0,deadlock_retries:0,lock_retries:0};
   private constructor(private readonly pool: Pool, readonly identity: DatabaseIdentity, readonly version: string) {}
   static async connect(options: ConnectionOptions, identity: DatabaseIdentity, connectionLimit=4) {
     if(!Number.isSafeInteger(connectionLimit)||connectionLimit<1||connectionLimit>4)throw new PersistenceError('INVALID_PERSISTED_VALUE');
@@ -107,6 +107,7 @@ export class MysqlStore {
       for (let attempt = 0; ; attempt++) {
         const connection = await this.pool.getConnection().catch((error: unknown) => { throw translatePersistenceError(error); });
         let active = true;
+        let retryDelay=0;
         const guard = () => { if (!active) throw new PersistenceError('TRANSACTION_CLOSED'); };
         const core: PersistenceRepositories = {
           sequences: { next: async (deviceId) => {
@@ -131,6 +132,10 @@ export class MysqlStore {
           } },
         };
         try {
+          // Escritas concorrentes são serializadas pela linha de identidade da loja.
+          // Falhar rápido permite repetir a transação sem deixar o terminal esperando
+          // pelo timeout longo padrão do servidor MySQL/MariaDB.
+          await connection.query('SET SESSION innodb_lock_wait_timeout=5');
           await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
           await connection.beginTransaction();
           // O range lock compartilhado impede publicar nova migration no meio da transação.
@@ -142,9 +147,11 @@ export class MysqlStore {
           await connection.rollback().catch(() => {});
           if (error instanceof ApplicationError) throw error;
           const failure = translatePersistenceError(error);
-          if (failure.code !== 'DEADLOCK' || attempt >= 2) throw failure;
-          this.metrics.deadlock_retries++;
+          if (!['DEADLOCK','DATABASE_BUSY'].includes(failure.code) || attempt >= 2) throw failure;
+          if(failure.code==='DEADLOCK')this.metrics.deadlock_retries++;else this.metrics.lock_retries++;
+          retryDelay=50*(attempt+1)+Math.floor(Math.random()*50);
         } finally { active = false; connection.release(); }
+        if(retryDelay)await new Promise((resolve)=>setTimeout(resolve,retryDelay));
       }
     } };
   }

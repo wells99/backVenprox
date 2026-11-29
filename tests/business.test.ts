@@ -11,7 +11,7 @@ import formats,{type FormatsPlugin} from 'ajv-formats';
 import { CatalogService } from '../packages/application/src/catalog-service.js';
 import { StockService } from '../packages/application/src/stock-service.js';
 import { CashService } from '../packages/application/src/cash-service.js';
-import type { BusinessContext, BusinessDependencies, Product } from '../packages/application/src/business-ports.js';
+import type { BusinessContext, BusinessDependencies, Customer, Product } from '../packages/application/src/business-ports.js';
 import { ApplicationError } from '../packages/application/src/application-error.js';
 import { permissions, rolePermissions } from '../packages/domain/src/authorization.js';
 import { SqliteStore } from '../packages/infrastructure/sqlite/src/store.js';
@@ -167,25 +167,25 @@ for(const engine of ['sqlite','mysql'] as const)test(`B05/B06 ${engine}: catálo
   }finally{await f.close();}
 });
 
-test('B05 SQLite/IPC: propostas separadas, conflitos preservados, cliente mínimo UUID e preferências persistidas',async()=>{
+test('B05 SQLite/IPC: catálogo grava localmente, erros remotos ficam na fila e conflitos são preservados',async()=>{
   const f=await fixture('sqlite'),local=new CatalogService({...f.deps,local:true}),context=f.context;
   const send=async(command:unknown)=>{
     assert.ok(Value.Check(businessIpcCommands,command));const data=await executeBusiness(command,context,local,f.stock);
     assert.ok(Value.Check(BusinessIpcResponse,businessEnvelope(data,'ipc')),JSON.stringify(data));return data;
   };
   try{
-    const input={name:'Pendente',internal_code:'P-01',unit:'unit',price_cents:100,cost_cents:null};
-    const proposal=await send({type:'products.proposeCreate',request_id:'ipc',intention_id:randomUUID(),input}) as {entity_id:string};
-    assert.equal((await local.list(context,'products')).items.length,0);await assert.rejects(f.stock.registerEntry(context,randomUUID(),{product_id:proposal.entity_id,quantity_milli:1000,unit_cost_cents:null,reason:'Não confirmado'}),fails('PRODUCT_NOT_FOUND'));
-    const accepted=await f.catalog.createProduct(context,randomUUID(),{...input,unit:'unit',internal_code:'ACCEPTED'}) as Product;
-    await send({type:'products.proposeUpdate',request_id:'ipc',id:accepted.id,intention_id:randomUUID(),input:{expected_version:1,name:'Rascunho'}});
-    assert.equal((await local.get(context,'products',accepted.id)).name,'Pendente');
-    await f.catalog.updateProduct(context,accepted.id,randomUUID(),1,{name:'Servidor versão 2'});
-    const conflict=await send({type:'products.proposeUpdate',request_id:'ipc',id:accepted.id,intention_id:randomUUID(),input:{expected_version:1,name:'Preservar rascunho'}}) as {status:string};assert.equal(conflict.status,'conflict');
-    const pending=await send({type:'catalog.getPending',request_id:'ipc'}) as {items:unknown[]};assert.equal(pending.items.length,3);
+    const input={name:'Produto local',internal_code:'P-01',unit:'unit' as const,price_cents:100,cost_cents:null};
+    const created=await send({type:'products.proposeCreate',request_id:'ipc',intention_id:randomUUID(),input}) as Product;
+    assert.equal((await local.list(context,'products')).items.length,1);assert.equal((await local.get(context,'products',created.id)).name,'Produto local');
+    await f.stock.registerEntry(context,randomUUID(),{product_id:created.id,quantity_milli:1000,unit_cost_cents:null,reason:'Produto local disponível'});
+    const accepted=await f.catalog.createProduct(context,randomUUID(),{...input,internal_code:'ACCEPTED'}) as Product;
+    await send({type:'products.proposeUpdate',request_id:'ipc',id:accepted.id,intention_id:randomUUID(),input:{expected_version:1,name:'Alteração local'}});
+    assert.equal((await local.get(context,'products',accepted.id)).name,'Alteração local');
+    const conflict=await send({type:'products.proposeUpdate',request_id:'ipc',id:accepted.id,intention_id:randomUUID(),input:{expected_version:1,name:'Versão antiga'}}) as {status:string};assert.equal(conflict.status,'conflict');
+    const pending=await send({type:'catalog.getPending',request_id:'ipc'}) as {items:unknown[]};assert.equal(pending.items.length,1);
     const customer=randomUUID(),operator={...context,permissions:rolePermissions.operator};
-    const created=await local.createCustomer(operator,randomUUID(),{name:'Cliente offline'},customer) as {proposal:{id:string;confirmation_state:string}};
-    assert.equal(created.proposal.id,customer);assert.equal(created.proposal.confirmation_state,'local_pending');assert.equal((await local.list(operator,'customers')).items.length,1);
+    const createdCustomer=await local.createCustomer(operator,randomUUID(),{name:'Cliente offline'},customer) as Customer;
+    assert.equal(createdCustomer.id,customer);assert.equal(createdCustomer.confirmation_state,'local_pending');assert.equal((await local.list(operator,'customers')).items.length,1);
     const defaults=await send({type:'settings.get',request_id:'ipc'}) as {terminal:{version:number;automatic_printing:boolean}};assert.equal(defaults.terminal.automatic_printing,false);
     await send({type:'settings.changeTerminal',request_id:'ipc',intention_id:randomUUID(),expected_version:1,automatic_printing:false});
     const settings=await send({type:'settings.change',request_id:'ipc',intention_id:randomUUID(),input:{expected_version:1,stock_policy:'require_stock',strict_scope:'local_terminal'}}) as {status:string};assert.equal(settings.status,'pending');assert.equal((await local.settings(context)).store.stock_policy,'permissive');
@@ -193,7 +193,7 @@ test('B05 SQLite/IPC: propostas separadas, conflitos preservados, cliente mínim
     await send({type:'stock.registerEntry',request_id:'ipc',intention_id:randomUUID(),input:{product_id:entryProduct,quantity_milli:1000,unit_cost_cents:null,reason:'Entrada'}});
     await send({type:'stock.getBalances',request_id:'ipc',query:{product_id:entryProduct}});await send({type:'stock.getMovements',request_id:'ipc',query:{}});
     const path=(f.store as SqliteStore).path;await f.store.close();const reopened=SqliteStore.open(path,{store_id:f.deps.storeId,device_id:f.deps.deviceId});
-    try{const restarted=new CatalogService({...f.deps,local:true,unitOfWork:sqliteBusinessUnitOfWork(reopened)});assert.equal((await restarted.settings(context)).terminal!.version,2);assert.equal((await restarted.pending(context)).items.length,5);}finally{await reopened.close();}
+    try{const restarted=new CatalogService({...f.deps,local:true,unitOfWork:sqliteBusinessUnitOfWork(reopened)});assert.equal((await restarted.settings(context)).terminal!.version,2);assert.equal((await restarted.pending(context)).items.length,2);}finally{await reopened.close();}
   }finally{await f.close();}
 });
 

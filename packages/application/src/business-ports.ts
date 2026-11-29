@@ -10,8 +10,11 @@ import type { PublicationRepository } from './publication-ports.js';
 export interface Category {id:string;store_id:string;name:string;search_key:string;active:boolean;version:number}
 export interface Product {id:string;store_id:string;name:string;search_key:string;internal_code:string;code_key:string;unit:Unit;price_cents:number;cost_cents:number|null;category_id:string|null;active:boolean;version:number;barcodes:string[]}
 export interface Customer {id:string;store_id:string;name:string;search_key:string;phone:string|null;email:string|null;active:boolean;version:number;confirmation_state:'confirmed'|'local_pending'}
+export type ReminderFrequency='once'|'daily'|'weekly'|'monthly'|'yearly';
+export interface BillReminder {id:string;store_id:string;description:string;amount_cents:number;anchor_at:string;time_zone:string;frequency:ReminderFrequency;interval:number;active:boolean;generation:number;version:number}
+export interface ReminderOccurrence {id:string;store_id:string;rule_id:string;description:string;amount_cents:number;scheduled_at:string;due_at:string;time_zone:string;generation:number;sequence:number;status:'pending'|'resolved';resolved_at:string|null;version:number}
 export interface StoreSettings {id:string;store_id:string;version:number;stock_policy:StockPolicy;strict_scope:'local_terminal';images_enabled:false}
-export interface TerminalSettings {store_id:string;device_id:string;version:number;automatic_printing:false}
+export interface TerminalSettings {store_id:string;device_id:string;version:number;automatic_printing:false;session_hours?:number}
 export type EntityKind='categories'|'products'|'customers';
 export type Entity=Category|Product|Customer;
 export interface PageQuery {q?:string;code_q?:string;after?:string;limit:number;active?:boolean}
@@ -25,6 +28,8 @@ export interface BusinessRepository extends CashRepository, SalesRepository, Rev
   category(id:string):Promise<Category|undefined>;saveCategory(value:Category):Promise<void>;
   product(id:string):Promise<Product|undefined>;saveProduct(value:Product):Promise<void>;codeOwner(key:string):Promise<string|undefined>;barcodeOwner(barcode:string):Promise<string|undefined>;
   customer(id:string):Promise<Customer|undefined>;saveCustomer(value:Customer):Promise<void>;
+  reminder(id:string):Promise<BillReminder|undefined>;reminders():Promise<BillReminder[]>;saveReminder(value:BillReminder):Promise<void>;
+  reminderOccurrence(id:string):Promise<ReminderOccurrence|undefined>;reminderOccurrences(ruleId?:string):Promise<ReminderOccurrence[]>;saveReminderOccurrence(value:ReminderOccurrence):Promise<void>;
   page(kind:EntityKind,query:PageQuery):Promise<Entity[]>;
   settings():Promise<StoreSettings>;saveSettings(value:StoreSettings):Promise<void>;
   terminalSettings(deviceId:string):Promise<TerminalSettings>;saveTerminalSettings(value:TerminalSettings):Promise<void>;

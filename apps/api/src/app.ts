@@ -16,10 +16,13 @@ export function buildApi(dependencies: {
   ids: IdGenerator;
   getCompatibility: ReturnType<typeof createGetCompatibility>;
   environment?: string;
+  trustProxy?: false | string[];
+  webAssets?: (url: string) => Promise<{ body: Buffer; contentType: string; cacheControl: string } | undefined>;
   auth?: AuthHttpOptions;
 }) {
   const logger: FastifyBaseLogger = dependencies.logger;
   const app = Fastify({
+    trustProxy: dependencies.trustProxy ?? false,
     loggerInstance: logger,
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
@@ -65,6 +68,11 @@ export function buildApi(dependencies: {
     }, 'Requisição concluída.');
   });
   app.setNotFoundHandler(async (request, reply) => {
+    const path = request.url.split('?')[0]!;
+    if (dependencies.webAssets && ['GET', 'HEAD'].includes(request.method) && !/^\/(?:api(?:\/|$)|docs|openapi\.json|health(?:\/|$))/i.test(path)) {
+      const asset = await dependencies.webAssets(request.url);
+      if (asset) return reply.type(asset.contentType).headers({ 'cache-control': asset.cacheControl, 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'" }).send(asset.body);
+    }
     return reply.code(404).send(errorResponse('NOT_FOUND', 'Rota não encontrada.', request.id));
   });
   app.setErrorHandler(async (error, request, reply) => {

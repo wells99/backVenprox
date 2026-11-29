@@ -12,7 +12,7 @@ import type { SyncDependencies, SyncTransaction } from '../packages/application/
 import type { BusinessRepository } from '../packages/application/src/business-ports.js';
 import { ApplicationError } from '../packages/application/src/application-error.js';
 import { canonicalJson } from '../packages/domain/src/sync.js';
-import { syncEnvelopeHash, syncHashValue } from '../packages/infrastructure/security/src/sync-validation.js';
+import { syncEnvelopeHash, syncHashValue, validateSyncPayload } from '../packages/infrastructure/security/src/sync-validation.js';
 import { syncLabWrites } from '../packages/infrastructure/runtime/src/sync-config.js';
 import { SyncBatch, PushResponse } from '../packages/contracts/src/sync.js';
 import { createConnection } from 'mysql2/promise';
@@ -26,6 +26,10 @@ import formats, { type FormatsPlugin } from 'ajv-formats';
 test('B10 canonicalização v1 e gate: vetores Unicode, ordem, inteiros e ambiente isolado',()=>{
   const value={b:'ação',a:[1,'9007199254740993',null]};assert.equal(canonicalJson(value),'{"a":[1,"9007199254740993",null],"b":"ação"}');assert.equal(syncHashValue(value),'5245b105100eb18666ab5ce3bd3dfe73637c360edf647eda42e7b03af2895c7f');assert.equal(syncHashValue(value),syncHashValue({a:value.a,b:value.b}));assert.notEqual(syncHashValue('é'),syncHashValue('e\u0301'));
   for(const number of [0.5,-0,NaN,Infinity,9007199254740992])assert.throws(()=>canonicalJson(number));assert.equal(syncLabWrites({}),false);const env={SYNC_LAB_WRITES:'true',NODE_ENV:'test',MYSQL_HOST:'127.0.0.1',MYSQL_PORT:'3308',MYSQL_DATABASE:'venprox_b10_test'};assert.equal(syncLabWrites(env),true);for(const patch of [{NODE_ENV:'production'},{MYSQL_HOST:'example.invalid'},{MYSQL_DATABASE:'venprox_b03'}])assert.throws(()=>syncLabWrites({...env,...patch}));
+  const store_id=randomUUID(),id=randomUUID(),product={id,store_id,name:'Produto',search_key:'produto',internal_code:'P1',code_key:'P1',unit:'unit',price_cents:100,cost_cents:null,category_id:null,active:true,version:1,barcodes:[]};
+  assert.equal(validateSyncPayload('product.created.v1',1,{product}),true);assert.equal(validateSyncPayload('product.updated.v1',1,{base_version:1,product:{...product,version:2}}),true);
+  const category={id,store_id,name:'Categoria',search_key:'categoria',active:true,version:2};assert.equal(validateSyncPayload('category.updated.v1',1,{base_version:1,category}),true);
+  const customer={id,store_id,name:'Cliente',search_key:'cliente',phone:null,email:null,active:true,version:1,confirmation_state:'local_pending'};assert.equal(validateSyncPayload('customer.created.v1',1,{customer}),true);assert.equal(validateSyncPayload('customer.updated.v1',1,{base_version:1,customer:{...customer,version:2}}),true);
 });
 test('B10 MySQL real: recepção histórica, recibos, quarentena, ordem e atomicidade',{skip:!process.env.MYSQL_PASSWORD,timeout:240000},async(t)=>{
   const f=await syncFixture(),{sync,deps,device,events}=f;

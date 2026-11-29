@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { BusinessRepository, Category, Customer, Entity, EntityKind, Intention, PageQuery, Product, Proposal, StockBalance, StockMovement, StoreSettings, TerminalSettings } from '../../../application/src/business-ports.js';
+import type { BusinessRepository, BillReminder, ReminderOccurrence, Category, Customer, Entity, EntityKind, Intention, PageQuery, Product, Proposal, StockBalance, StockMovement, StoreSettings, TerminalSettings } from '../../../application/src/business-ports.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
 import { cashRepository } from './cash-repository.js';
 import { salesRepository } from './sales-repository.js';
 import { reversalRepository } from './reversal-repository.js';
 
 export interface BusinessSql { all(sql:string,values?:unknown[]):Promise<Record<string,unknown>[]>;run(sql:string,values?:unknown[]):Promise<void>;forUpdate:string;active():void }
-const moneyFields=new Set(['price_cents','cost_cents','quantity_milli','delta_milli','before_milli','after_milli','unit_cost_cents','version','base_version']);
+const moneyFields=new Set(['price_cents','cost_cents','quantity_milli','delta_milli','before_milli','after_milli','unit_cost_cents','amount_cents','interval','interval_value','generation','sequence','version','base_version','session_hours']);
 const booleanFields=new Set(['active','automatic_printing','images_enabled']);
 function decode(row:Record<string,unknown>) {
   return Object.fromEntries(Object.entries(row).map(([key,value])=>{
@@ -74,6 +74,8 @@ export function businessRepository(sql:BusinessSql,storeId:string):BusinessRepos
     product,saveProduct,codeOwner:async(key)=>(await one<{id:string}>('products','AND code_key=?',[key]))?.id,
     barcodeOwner:async(barcode)=>(await one<{product_id:string}>('product_barcodes','AND barcode=?',[barcode]))?.product_id,
     customer:(id)=>one<Customer>('customers','AND id=?',[id]),saveCustomer:(value)=>save('customers',value,['store_id','id']),page,
+    reminder:async(id)=>{const value=(await sql.all('SELECT id,store_id,description,amount_cents,anchor_at,time_zone,frequency,interval_value AS `interval`,active,generation,version FROM bill_reminders WHERE store_id=? AND id=?',[storeId,id]))[0];return value?decode(value) as unknown as BillReminder:undefined;},reminders:async()=> (await sql.all('SELECT id,store_id,description,amount_cents,anchor_at,time_zone,frequency,interval_value AS `interval`,active,generation,version FROM bill_reminders WHERE store_id=? ORDER BY id',[storeId])).map(decode) as unknown as BillReminder[],saveReminder:({interval,...value})=>save('bill_reminders',{...value,interval_value:interval},['store_id','id']),
+    reminderOccurrence:(id)=>one<ReminderOccurrence>('reminder_occurrences','AND id=?',[id]),reminderOccurrences:(ruleId)=>rows<ReminderOccurrence>('reminder_occurrences',`${ruleId?'AND rule_id=? ':''}ORDER BY due_at,id`,ruleId?[ruleId]:[]),saveReminderOccurrence:(value)=>save('reminder_occurrences',value,['store_id','id']),
     settings:async()=>{
       let value=await one<StoreSettings>('store_settings','',[]);
       if(!value){await sql.run('INSERT INTO store_settings(id,store_id) VALUES(?,?)',[storeId,storeId]);value=(await one<StoreSettings>('store_settings','',[]))!;}return value;

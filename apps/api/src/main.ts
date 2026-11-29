@@ -7,6 +7,8 @@ import { createLogger, reportBootFailure } from '../../../packages/infrastructur
 import { assertSupportedRuntime, backendVersion, uuidGenerator } from '../../../packages/infrastructure/runtime/src/system.js';
 import { installShutdown } from '../../../packages/infrastructure/runtime/src/shutdown.js';
 import { buildApi } from './app.js';
+import { webAssets } from '../../../packages/infrastructure/runtime/src/web-assets.js';
+import { assertRestrictedSql } from '../../../packages/infrastructure/mysql/src/runtime-grants.js';
 import { AuthService } from '../../../packages/application/src/auth-service.js';
 import { MysqlStore } from '../../../packages/infrastructure/mysql/src/store.js';
 import { authUnitOfWork } from '../../../packages/infrastructure/mysql/src/auth-repository.js';
@@ -31,12 +33,18 @@ import { mysqlReadUnitOfWork } from '../../../packages/infrastructure/mysql/src/
 try {
   assertSupportedRuntime();
   const config = loadApiConfig(process.env);
+  const assets = config.webDistDir ? await webAssets(config.webDistDir) : undefined;
   const logger = createLogger('api', config.logLevel);
   let authStore: MysqlStore | undefined;
   let auth: Parameters<typeof buildApi>[0]['auth'];
+  // Gate reversível de privilégio mínimo: false permite a conta SQL única
+  // desta homologação; true valida os grants no boot. Nunca altera grants.
   if(process.env.AUTH_ENABLED!==undefined && !['true','false'].includes(process.env.AUTH_ENABLED))throw new ConfigurationError('AUTH_ENABLED');
+  if(process.env.REQUIRE_RESTRICTED_SQL!==undefined && !['true','false'].includes(process.env.REQUIRE_RESTRICTED_SQL))throw new ConfigurationError('REQUIRE_RESTRICTED_SQL');
+  if(process.env.REQUIRE_RESTRICTED_SQL==='true'&&process.env.AUTH_ENABLED!=='true')throw new ConfigurationError('AUTH_ENABLED');
   if (process.env.AUTH_ENABLED === 'true') {
     const settings = loadAuthConfig(process.env);
+    if(process.env.REQUIRE_RESTRICTED_SQL==='true')await assertRestrictedSql(settings.mysql);
     const remoteWritesEnabled=true;
     authStore = await MysqlStore.connect(settings.mysql, { store_id: settings.storeId });
     try { await authStore.assertReady(); await authUnitOfWork(authStore).run(async () => {}); }
@@ -57,6 +65,8 @@ try {
     auth.jobs=new JobService({unitOfWork:mysqlJobUnitOfWork(authStore),storeId:settings.storeId,clock:systemClock,ids:uuidGenerator,hash:businessHash});
   }
   const app = buildApi({
+    trustProxy: config.trustProxy,
+    ...(assets ? { webAssets: assets } : {}),
     ...(auth ? { auth } : {}),
     environment: config.nodeEnv,
     logger,

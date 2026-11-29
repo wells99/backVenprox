@@ -15,7 +15,7 @@ export const ContextSchema = Type.Object({ store_id: UuidSchema, user_id: UuidSc
   authorization_origin: Type.Union([Type.Literal('online'),Type.Literal('offline')]), authorized_at: Type.String(), expires_at: Type.String() }, closed);
 const Device = Type.Object({ id: UuidSchema, code: Type.String(), active: Type.Boolean(), version: Type.Integer() }, closed);
 export const ActivateBody = Type.Object({ installation_token: Token, store_name: InputName, login: InputName, name: InputName, password: PasswordSchema }, closed);
-export const LoginBody = Type.Object({ login: InputName, password: Type.String({ minLength: 1, maxLength: 128, writeOnly: true }) }, closed);
+export const LoginBody = Type.Object({ login: InputName, password: Type.String({ minLength: 1, maxLength: 128, writeOnly: true }), device_id: Type.Optional(UuidSchema), session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24})) }, closed);
 export const CreateUserBody = Type.Object({ operation_id: UuidSchema, login: InputName, name: InputName, password: PasswordSchema, role: Role }, closed);
 export const UpdateUserBody = Type.Object({ operation_id: UuidSchema, expected_version: Type.Integer({ minimum: 1 }),
   name: Type.Optional(InputName), role: Type.Optional(Role), active: Type.Optional(Type.Boolean()), password: Type.Optional(PasswordSchema) }, closed);
@@ -23,12 +23,12 @@ export const EnrollBody = Type.Object({ invitation_token: Token, device_id: Uuid
 export const VersionBody = Type.Object({ operation_id: UuidSchema, expected_version: Type.Integer({ minimum: 1 }) }, closed);
 export const IdParams = Type.Object({ id: UuidSchema }, closed);
 export const EmptyBody = Empty;
-export const AuthResponse = successSchema(Type.Object({ user: UserSchema, context: ContextSchema, csrf_token: Token }, closed));
+export const EnrollmentData = Type.Object({ device_id: UuidSchema, store_id: UuidSchema, code: Type.String(), device_credential: Token, grant_public_key: Type.String() }, closed);
+export const AuthResponse = successSchema(Type.Object({ user: UserSchema, context: ContextSchema, csrf_token: Token, device: Type.Optional(EnrollmentData) }, closed));
 export const MeResponse = successSchema(Type.Object({ user: UserSchema, context: ContextSchema }, closed));
 export const UsersResponse = successSchema(Type.Object({ items: Type.Array(UserSchema, { maxItems: 100 }) }, closed));
 export const DevicesResponse = successSchema(Type.Object({ items: Type.Array(Device, { maxItems: 100 }) }, closed));
 export const InvitationResponse = successSchema(Type.Object({ invitation_token: Token, expires_at: Type.String() }, closed));
-export const EnrollmentData = Type.Object({ device_id: UuidSchema, store_id: UuidSchema, code: Type.String(), device_credential: Token, grant_public_key: Type.String() }, closed);
 export const EnrollmentResponse = successSchema(EnrollmentData);
 export const DeviceChangeResponse = successSchema(Type.Object({ id: UuidSchema, active: Type.Boolean(), version: Type.Integer(), device_credential: Type.Optional(Token) }, closed));
 export const OfflineGrantResponse = successSchema(Type.Object({ authorization: Type.String({ maxLength: 16384 }), expires_at: Type.String() }, closed));
