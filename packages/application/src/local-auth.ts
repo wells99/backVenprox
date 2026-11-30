@@ -8,21 +8,27 @@ export interface LocalGrant { user_id: string; login_key: string; password_hash:
 export interface LocalIdentityCache {
   device(): Promise<PairedDevice | undefined>; saveDevice(value: PairedDevice): Promise<void>;
   grant(login: string): Promise<LocalGrant | undefined>; saveGrant(value: LocalGrant, at: string): Promise<void>;
+  removeGrant(login: string, userId?: string): Promise<void>;
   reserveAttempt(login: string, at: string): Promise<void>; seen(login: string, at: string): Promise<void>;
   lastSeen(login: string): Promise<string | undefined>;
   proof?(authorizationId:string):Promise<string|undefined>;
 }
 export interface RemoteIdentityGateway {
   enroll(token: string, deviceId: string): Promise<PairedDevice>;
-  login(login: string, password: string, device: PairedDevice | undefined, deviceId: string, sessionHours?:number): Promise<{ context: AuthorizedContext; device: PairedDevice; authorization?: string }>;
+  login(login: string, password: string, device: PairedDevice | undefined, deviceId: string, sessionHours?:number): Promise<{ context: AuthorizedContext; device: PairedDevice; authorization?: string; offlineRenewalUnavailable?: boolean }>;
   logout(device: PairedDevice): Promise<void>;
 }
 export class LocalAuthService {
-  private current: { context: AuthorizedContext; login: string } | undefined;
+  private current: { context: AuthorizedContext; login: string; sessionExpiresAt: string } | undefined;
   private readonly dummyHash: Promise<string>;
   constructor(private readonly options: { storeId: string; deviceId: string; cache: LocalIdentityCache; gateway: RemoteIdentityGateway;
     crypto: Pick<AuthCrypto,'hashPassword'|'verifyPassword'|'verifyGrant'>; clock: Clock; sessionHours?:()=>Promise<number> }) { this.dummyHash = options.crypto.hashPassword('offline-dummy-not-an-account'); }
   private now() { return this.options.clock.now().toISOString(); }
+  private async sessionHours() {
+    const hours = await this.options.sessionHours?.() ?? 1;
+    if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');
+    return hours;
+  }
   private scope(device: PairedDevice) {
     if (device.store_id !== this.options.storeId || device.device_id !== this.options.deviceId) throw new ApplicationError('DEVICE_SCOPE_MISMATCH', 'Terminal pertence a outra instalação.', 'forbidden');
   }
@@ -40,27 +46,57 @@ export class LocalAuthService {
   async deviceStatus() {
     const device = await this.options.cache.device();
     if (device) this.scope(device);
+    let offlineExpiresAt: string | undefined;
+    if (device?.offline_enabled && this.current) {
+      const grant = await this.options.cache.grant(this.current.login);
+      if (grant) {
+        const context = this.options.crypto.verifyGrant(grant.authorization, device.grant_public_key);
+        if (context.user_id === this.current.context.user_id && context.store_id === this.options.storeId && context.device_id === this.options.deviceId && context.expires_at > this.now()) offlineExpiresAt = context.expires_at;
+      }
+    }
     return { paired: Boolean(device), device_id: this.options.deviceId, store_id: this.options.storeId,
-      ...(device ? { code: device.code } : {}), offline_enabled: device?.offline_enabled ?? false };
+      ...(device ? { code: device.code } : {}), offline_enabled: device?.offline_enabled ?? false,
+      ...(offlineExpiresAt ? { offline_expires_at: offlineExpiresAt } : {}) };
   }
   async loginOnline(login: string, password: string) {
+    this.current = undefined;
     const device = await this.options.cache.device();
     if(device)this.scope(device);
-    const sessionHours=await this.options.sessionHours?.()??1;
-    if(!Number.isInteger(sessionHours)||sessionHours<1||sessionHours>24)throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');
-    const result = await this.options.gateway.login(login, password, device, this.options.deviceId,sessionHours);
+    const sessionHours = await this.sessionHours();
+    let result: Awaited<ReturnType<RemoteIdentityGateway['login']>>;
+    try { result = await this.options.gateway.login(login, password, device, this.options.deviceId,sessionHours); }
+    catch (error) {
+      if (error instanceof ApplicationError && ['INVALID_CREDENTIALS','PERMISSION_DENIED'].includes(error.code)) await this.options.cache.removeGrant(login);
+      throw error;
+    }
     this.scope(result.device);
     if (result.context.store_id !== this.options.storeId) throw new ApplicationError('AUTH_SCOPE_MISMATCH', 'Escopo inválido.', 'forbidden');
-    await this.options.cache.saveDevice(result.device);
+    if (!result.authorization && result.offlineRenewalUnavailable && device?.offline_enabled) {
+      const previous=await this.options.cache.grant(login);
+      if(previous){
+        let authorized:AuthorizedContext|undefined;
+        try{authorized=this.options.crypto.verifyGrant(previous.authorization,result.device.grant_public_key);}catch{ /* Invalid evidence cannot be retained. */ }
+        if(authorized&&authorized.store_id===this.options.storeId&&authorized.device_id===this.options.deviceId&&authorized.user_id===result.context.user_id&&authorized.permissions_version===result.context.permissions_version&&authorized.authorized_at<=this.now()&&authorized.expires_at>this.now()&&JSON.stringify([...authorized.permissions].sort())===JSON.stringify([...result.context.permissions].sort())&&await this.options.crypto.verifyPassword(previous.password_hash,password)){
+          await this.options.cache.saveDevice({...result.device,offline_enabled:true});
+          await this.options.cache.seen(login,this.now());
+          this.current={context:{...result.context,device_id:this.options.deviceId},login,sessionExpiresAt:result.context.expires_at};
+          return {context:this.current.context,session_expires_at:this.current.sessionExpiresAt};
+        }
+      }
+    }
+    await this.options.cache.saveDevice({ ...result.device, offline_enabled: false });
+    await this.options.cache.removeGrant(login, result.context.user_id);
     if (result.authorization) {
       const context = this.options.crypto.verifyGrant(result.authorization, result.device.grant_public_key);
-      if (context.user_id !== result.context.user_id || context.store_id !== this.options.storeId || context.device_id !== this.options.deviceId || context.expires_at <= this.now()) throw new ApplicationError('OFFLINE_AUTHORIZATION_INVALID', 'Autorização inválida.', 'forbidden');
+      if (context.user_id !== result.context.user_id || context.store_id !== this.options.storeId || context.device_id !== this.options.deviceId || context.expires_at <= this.now() || context.permissions_version !== result.context.permissions_version || JSON.stringify([...context.permissions].sort()) !== JSON.stringify([...result.context.permissions].sort())) throw new ApplicationError('OFFLINE_AUTHORIZATION_INVALID', 'Autorização inválida.', 'forbidden');
       await this.options.cache.saveGrant({ user_id: context.user_id, login_key: login, password_hash: await this.options.crypto.hashPassword(password), authorization: result.authorization }, this.now());
     }
-    this.current = { context: { ...result.context, device_id: this.options.deviceId }, login };
-    return { context: this.current.context };
+    await this.options.cache.saveDevice(result.device);
+    this.current = { context: { ...result.context, device_id: this.options.deviceId }, login, sessionExpiresAt: result.context.expires_at };
+    return { context: this.current.context, session_expires_at: this.current.sessionExpiresAt };
   }
   async loginOffline(login: string, password: string) {
+    this.current = undefined;
     const device = await this.paired();
     if (!device.offline_enabled) throw new ApplicationError('OFFLINE_DISABLED','Acesso offline ainda não habilitado para esta loja.','conflict');
     await this.options.cache.reserveAttempt(login, this.now());
@@ -71,15 +107,18 @@ export class LocalAuthService {
     const seen = await this.options.cache.lastSeen(login);
     if (seen && this.now() < seen || context.authorized_at > this.now()) throw new ApplicationError('CLOCK_ROLLBACK_DETECTED', 'Confira o relógio do terminal antes de continuar.', 'forbidden');
     if (context.store_id !== this.options.storeId || context.device_id !== this.options.deviceId || context.user_id !== grant.user_id || context.expires_at <= this.now()) throw new ApplicationError('OFFLINE_AUTHORIZATION_EXPIRED', 'É necessário renovar a autorização online.', 'unauthenticated');
+    const sessionHours = await this.sessionHours();
+    const sessionExpiresAt = new Date(Math.min(Date.parse(context.expires_at), this.options.clock.now().getTime() + sessionHours * 3600000)).toISOString();
     await this.options.cache.seen(login, this.now());
-    this.current = { context, login }; return { context };
+    // Keep the signed grant intact for historical synchronization; the local session has its own shorter deadline.
+    this.current = { context, login, sessionExpiresAt }; return { context, session_expires_at: sessionExpiresAt };
   }
   async getContext() {
-    if (!this.current || this.current.context.expires_at <= this.now()) throw new ApplicationError('AUTHENTICATION_REQUIRED', 'Autenticação necessária.', 'unauthenticated');
+    if (!this.current || this.current.sessionExpiresAt <= this.now() || this.current.context.expires_at <= this.now()) throw new ApplicationError('AUTHENTICATION_REQUIRED', 'Autenticação necessária.', 'unauthenticated');
     const seen = await this.options.cache.lastSeen(this.current.login);
     if (seen && this.now() < seen) throw new ApplicationError('CLOCK_ROLLBACK_DETECTED', 'Confira o relógio do terminal.', 'forbidden');
     if (this.current.context.authorization_origin === 'offline') await this.options.cache.seen(this.current.login, this.now());
-    return { context: this.current.context };
+    return { context: this.current.context, session_expires_at: this.current.sessionExpiresAt };
   }
   async logout() {
     this.current = undefined;

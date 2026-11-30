@@ -39,7 +39,8 @@ const server=createServer(async(request,response)=>{
       const now=Date.now(),context={...identity,user_id:userId,permissions,permissions_version:1,authorization_id:randomUUID(),authorization_origin:'online',authorized_at:new Date(now).toISOString(),expires_at:new Date(now+(body.session_hours??1)*3600000).toISOString()};
       response.setHeader('set-cookie',['venprox_access='+crypto.token()+'; Path=/; HttpOnly','venprox_refresh='+crypto.token()+'; Path=/; HttpOnly']);
       wrap({user:{id:userId,login:'qa',name:'Operador de teste',role:'admin',active:true,permissions_version:1,version:1},context,csrf_token:crypto.token()});
-    } else if(path==='/api/v1/auth/logout')wrap({ok:true});
+    } else if(path==='/api/v1/auth/offline-grant'){response.writeHead(409,{'content-type':'application/json'});response.end(JSON.stringify({error:{code:'OFFLINE_DISABLED',retryable:false}}));}
+    else if(path==='/api/v1/auth/logout')wrap({ok:true});
     else if(path==='/api/v1/compatibility')wrap(createGetCompatibility(createCompatibilityPolicy('0.1.0',[1]),'0.1.0')());
     else if(path==='/api/v1/sync/device-state')wrap({...identity,received_seq:frontier,accepted_protocols:[1],sync_enabled:true,local_pending:'unknown'});
     else if(path==='/api/v1/sync/snapshots')wrap(manifest);
@@ -95,12 +96,12 @@ try {
   assert.equal(await page.locator('.real-error').count(),0);
   await page.getByRole('button',{name:'Sair',exact:true}).click();await page.getByLabel('Login',{exact:true}).waitFor();
   await page.getByLabel('Login',{exact:true}).fill('qa');await page.getByLabel('Senha',{exact:true}).fill('QA-lab-password-only!');await page.getByRole('button',{name:'Entrar',exact:true}).click();
-  await page.getByText('Não foi possível entrar. Confira a conexão e tente novamente.',{exact:true}).waitFor();assert.equal(await page.locator('.sidebar').count(),0);
+  await page.getByText('Este terminal ainda não recebeu uma autorização offline. Conecte-se e entre online para prepará-lo.',{exact:true}).waitFor();assert.equal(await page.locator('.sidebar').count(),0);
   apiAvailable=true;syncAvailable=true;await login();
   const auth=await page.evaluate(()=>window.venprox['auth.getContext']({}));
   assert.equal(Date.parse(auth.data.context.expires_at)-Date.parse(auth.data.context.authorized_at),86400000);
   await until(()=>inspect("SELECT COUNT(*) AS n FROM operation_outbox WHERE state='pending'").n===0,'Retentativa automática não confirmou a fila');
-  assert.equal(inspect('SELECT COUNT(*) AS n FROM sales').n,1);assert.equal(offlineGrantCalls,0);
+  assert.equal(inspect('SELECT COUNT(*) AS n FROM sales').n,1);assert.equal(offlineGrantCalls,2);
   await page.getByRole('link',{name:'Produtos',exact:true}).click();assert.equal(await page.locator('.reminder-toast').count(),0);
   await writeFile('artifacts/offline-experience-proof.json',JSON.stringify({tested_at:new Date().toISOString(),packaged:Boolean(bundle),package_directory:bundle??null,global_toast_before_bills_route:true,toast_survives_navigation_and_checkout:true,sidebar_width:228.8,dedicated_checkout:true,history_restores_sidebar:true,session_hours_persisted:24,new_online_session_hours:24,offline_login_blocked:true,offline_grant_requests:offlineGrantCalls,sale_committed_offline:true,automatic_retry_confirmed:true,sales_after_retry:1,server_receipts:receipts.size},null,2));
   console.log('Experiência aprovada: toast global, barra 30%, checkout dedicado, sessão 24h, venda offline e reenvio sem duplicar.');

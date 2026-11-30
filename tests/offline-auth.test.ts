@@ -105,3 +105,77 @@ test('B04 fronteira de preload: janela/frame/origem e DTO verificados; não exis
   await assert.rejects(handle(sender,{type:'sql',request_id:'test-request',sql:'SELECT 1'}),errorCode('INVALID_COMMAND'));
   assert.equal(calls,1);
 });
+
+test('login offline por 7 dias: sessões limitadas, reinício, renovação e evidência assinada preservada', {skip:process.platform!=='win32',timeout:90000},async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'venprox-b04-seven-days-'));
+  const identity={store_id:randomUUID(),device_id:randomUUID()},userId=randomUUID();
+  let store=SqliteStore.open(join(directory,'terminal.db'),identity,true);
+  const keys=generateAuthKeys(),crypto=createAuthCrypto(keys.privateKey,keys.fingerprintKey);
+  const protector=windowsSecretProtector(`venprox-auth-v1:${identity.store_id}:${identity.device_id}`);
+  let cache=sqliteAuthCache(store,protector),now=Date.parse('2026-11-29T12:00:00.000Z'),hours=1,permissionsVersion=1;
+  let available=true,denied=false,issueGrant=true,renewalUnavailable=false;
+  let signed:AuthorizedContext;
+  const device:PairedDevice={...identity,code:'CX01',device_credential:crypto.token(),grant_public_key:crypto.publicKey(),offline_enabled:true};
+  const gateway:RemoteIdentityGateway={enroll:async()=>device,logout:async()=>{},login:async()=>{
+    if(!available)throw new ApplicationError('IDENTITY_SERVER_UNAVAILABLE','Unavailable','unavailable',true);
+    if(denied)throw new ApplicationError('INVALID_CREDENTIALS','Denied','unauthenticated');
+    signed={...identity,user_id:userId,permissions:permissionsVersion===1?['sales.create','sales.reverse']:['sales.create'],permissions_version:permissionsVersion,authorization_id:randomUUID(),authorization_origin:'offline',authorized_at:new Date(now).toISOString(),expires_at:new Date(now+7*86400000).toISOString()};
+    return {context:{...signed,authorization_origin:'online',expires_at:new Date(now+hours*3600000).toISOString()},device:{...device,offline_enabled:issueGrant},...(issueGrant?{authorization:crypto.signGrant(signed)}:{}),...(renewalUnavailable?{offlineRenewalUnavailable:true}:{})};
+  }};
+  const service=()=>new LocalAuthService({storeId:identity.store_id,deviceId:identity.device_id,cache,gateway,crypto,clock:{now:()=>new Date(now)},sessionHours:async()=>hours});
+  try{
+    await store.migrate();await store.provisionIdentity();
+    let auth=service();await auth.loginOnline('operator','Original-password-123!');
+    const original=structuredClone(signed!);
+    assert.equal((await auth.deviceStatus()).offline_expires_at,original.expires_at);
+    await auth.logout();available=false;
+    let result=await auth.loginOffline('operator','Original-password-123!');
+    assert.deepEqual(result.context,original);
+    assert.equal(Date.parse(result.session_expires_at)-now,3600000);
+    now+=3600000;await assert.rejects(auth.getContext(),errorCode('AUTHENTICATION_REQUIRED'));
+    await auth.loginOffline('operator','Original-password-123!');
+    hours=24;await auth.logout();
+    result=await auth.loginOffline('operator','Original-password-123!');
+    assert.equal(Date.parse(result.session_expires_at)-now,86400000);
+    assert.deepEqual(result.context,original); // Never rewrite the signed evidence to the shorter session.
+    await store.close();store=SqliteStore.open(join(directory,'terminal.db'),identity,false);await store.assertReady();cache=sqliteAuthCache(store,protector);auth=service();
+    now=Date.parse(original.expires_at)-1800000;
+    result=await auth.loginOffline('operator','Original-password-123!');
+    assert.equal(result.session_expires_at,original.expires_at);
+    now=Date.parse(original.expires_at);await assert.rejects(auth.getContext(),errorCode('AUTHENTICATION_REQUIRED'));
+    await assert.rejects(auth.loginOffline('operator','Original-password-123!'),errorCode('OFFLINE_AUTHORIZATION_EXPIRED'));
+    available=true;permissionsVersion=2;
+    await auth.loginOnline('operator','Changed-password-456!');
+    assert.equal(await cache.proof!(original.authorization_id),crypto.signGrant(original));
+    await auth.logout();available=false;
+    await assert.rejects(auth.loginOffline('operator','Original-password-123!'),errorCode('INVALID_OFFLINE_CREDENTIALS'));
+    result=await auth.loginOffline('operator','Changed-password-456!');
+    assert.equal(result.context.permissions.includes('sales.reverse'),false);
+    assert.equal(result.context.permissions_version,2);
+    available=true;denied=true;
+    await assert.rejects(auth.loginOnline('operator','bad'),errorCode('INVALID_CREDENTIALS'));
+    assert.equal(await cache.grant('operator'),undefined);
+    await assert.rejects(auth.loginOffline('operator','Changed-password-456!'),errorCode('INVALID_OFFLINE_CREDENTIALS'));
+    denied=false;await auth.loginOnline('operator','Changed-password-456!');
+    const previous=(await cache.grant('operator'))!;
+    issueGrant=false;renewalUnavailable=true;await auth.loginOnline('operator','Changed-password-456!');
+    assert.equal((await auth.deviceStatus()).offline_enabled,true);
+    assert.equal((await cache.grant('operator'))!.authorization,previous.authorization);
+    await auth.logout();await auth.loginOffline('operator','Changed-password-456!');
+    permissionsVersion=3;await auth.loginOnline('operator','Changed-password-456!');
+    assert.equal(await cache.grant('operator'),undefined); // A new permissions version invalidates the old grant.
+    issueGrant=true;renewalUnavailable=false;await auth.loginOnline('operator','Changed-password-456!');
+    issueGrant=false;renewalUnavailable=true;
+    await auth.loginOnline('operator','Newer-password-789!');
+    assert.equal(await cache.grant('operator'),undefined); // A changed password cannot retain the old verifier.
+    issueGrant=true;renewalUnavailable=false;await auth.loginOnline('operator','Changed-password-456!');
+    issueGrant=false;await auth.loginOnline('operator','Changed-password-456!');
+    assert.equal((await auth.getContext()).context.authorization_origin,'online');
+    assert.equal(await cache.grant('operator'),undefined);
+    await assert.rejects(auth.loginOffline('operator','Changed-password-456!'),errorCode('OFFLINE_DISABLED'));
+  }finally{
+    await store.close();
+    assert.equal(await realpath(dirname(directory)),await realpath(tmpdir()));assert.ok(basename(directory).startsWith('venprox-b04-'));
+    await rm(directory,{recursive:true,force:true});
+  }
+});

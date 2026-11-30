@@ -26,6 +26,10 @@ export function sqliteAuthCache(store: SqliteStore, protector: { protect(value: 
       await uow.run(async ({ db }) => { db.prepare('INSERT INTO auth_local_device VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET ciphertext=excluded.ciphertext').run(identity.store_id,identity.device_id!,encrypted); });
     },
     grant: async (login) => { const row = await loadGrant(login); return row ? JSON.parse(await protector.unprotect(row.ciphertext)) as LocalGrant : undefined; },
+    // Historical proofs remain available for pending operations after a verifier is invalidated.
+    removeGrant: (login, userId) => uow.run(async ({ db }) => {
+      db.prepare('DELETE FROM auth_local_grants WHERE store_id=? AND device_id=? AND (login_key=? OR user_id=?)').run(identity.store_id,identity.device_id!,login,userId??null);
+    }),
     saveGrant: async (value, at) => {
       const encrypted = await protector.protect(JSON.stringify(value));
       const proof=await protector.protect(value.authorization);

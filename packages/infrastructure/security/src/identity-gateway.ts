@@ -1,5 +1,5 @@
 import { Value } from 'typebox/value';
-import { AuthResponse, EnrollmentResponse } from '../../../contracts/src/auth.js';
+import { AuthResponse, EnrollmentResponse, OfflineGrantResponse } from '../../../contracts/src/auth.js';
 import type { PairedDevice, RemoteIdentityGateway } from '../../../application/src/local-auth.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
 import type { AuthorizedContext } from '../../../domain/src/authorization.js';
@@ -7,10 +7,16 @@ import type { AuthorizedContext } from '../../../domain/src/authorization.js';
 export function identityGateway(origin: string): RemoteIdentityGateway {
   const url = new URL(origin);
   if (url.origin !== origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) throw new Error('INVALID_IDENTITY_ORIGIN');
-  async function request(path: string, body: object, headers: Record<string,string> = {}) {
+  async function request(path: string, body: object, headers: Record<string,string> = {}, timeoutMs = 10000) {
+    let response: Response;
     try {
-      const response = await fetch(`${origin}${path}`, { method: 'POST', headers: { 'content-type':'application/json', origin, ...headers },
-        body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10000) });
+      response = await fetch(`${origin}${path}`, { method: 'POST', headers: { 'content-type':'application/json', origin, ...headers },
+        body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+    } catch {
+      throw new ApplicationError('IDENTITY_SERVER_UNAVAILABLE','Não foi possível acessar o servidor de identidade.','unavailable',true);
+    }
+    if ([502,503,504].includes(response.status)) throw new ApplicationError('IDENTITY_SERVER_UNAVAILABLE','Servidor de identidade temporariamente indisponível.','unavailable',true);
+    try {
       const text = await response.text();
       if (text.length > 65536) throw new Error();
       const data: unknown = JSON.parse(text);
@@ -25,7 +31,7 @@ export function identityGateway(origin: string): RemoteIdentityGateway {
       return { data, response };
     } catch (error) {
       if (error instanceof ApplicationError) throw error;
-      throw new ApplicationError('IDENTITY_SERVER_UNAVAILABLE','Não foi possível acessar o servidor de identidade.','unavailable',true);
+      throw new ApplicationError('REMOTE_CONTRACT_INVALID','Resposta de autenticação inválida.','unavailable');
     }
   }
   return {
@@ -43,8 +49,19 @@ export function identityGateway(origin: string): RemoteIdentityGateway {
       const base=device??(enrolled?{...enrolled,offline_enabled:false}:undefined);
       if(!base)throw new ApplicationError('REMOTE_CONTRACT_INVALID','O servidor não pareou o primeiro terminal.','unavailable');
       const paired: PairedDevice = { ...base, session: { cookies, csrf: result.data.data.csrf_token }, offline_enabled: false };
-      // New offline logins remain disabled. An online session can still operate locally until expiry.
-      return { context: result.data.data.context as AuthorizedContext, device: paired };
+      let authorization: string | undefined;
+      let offlineRenewalUnavailable=false;
+      try {
+        const grant = await request('/api/v1/auth/offline-grant',{}, {cookie:cookies,'x-csrf-token':paired.session!.csrf,'x-device-credential':paired.device_credential},30000);
+        if (!Value.Check(OfflineGrantResponse,grant.data)) throw new ApplicationError('REMOTE_CONTRACT_INVALID','Autorização offline inválida.','unavailable');
+        authorization = grant.data.data.authorization;
+        paired.offline_enabled = true;
+      } catch (error) {
+        if (!(error instanceof ApplicationError) || !['OFFLINE_DISABLED','IDENTITY_SERVER_UNAVAILABLE'].includes(error.code)) throw error;
+        offlineRenewalUnavailable=error.code==='IDENTITY_SERVER_UNAVAILABLE';
+        // The authenticated online session remains usable; no stale verifier is renewed.
+      }
+      return { context: result.data.data.context as AuthorizedContext, device: paired, ...(authorization ? { authorization } : {}),...(offlineRenewalUnavailable?{offlineRenewalUnavailable:true}:{}) };
     },
     logout: async (device) => { if (device.session) await request('/api/v1/auth/logout',{}, {cookie:device.session.cookies,'x-csrf-token':device.session.csrf}); },
   };

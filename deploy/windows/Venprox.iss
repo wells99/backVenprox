@@ -33,8 +33,9 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName=Venprox
-UninstallDisplayIcon={app}\{#BuildId}\runtime\electron\Venprox.exe
+UninstallDisplayIcon={app}\{#BuildId}\backend\assets\venprox.ico
 SetupLogging=yes
+SetupIconFile=..\..\assets\venprox.ico
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -47,8 +48,8 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; Flags: un
 Source: "{#PackageDir}\*"; DestDir: "{app}\{#BuildId}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Venprox"; Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; Tasks: startmenu
-Name: "{userdesktop}\Venprox"; Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; Tasks: desktopicon
+Name: "{code:ShortcutRoot|startmenu}\Venprox"; Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; IconFilename: "{app}\{#BuildId}\backend\assets\venprox.ico"; AppUserModelID: "Venprox.Desktop"; Tasks: startmenu
+Name: "{code:ShortcutRoot|desktop}\Venprox"; Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; IconFilename: "{app}\{#BuildId}\backend\assets\venprox.ico"; AppUserModelID: "Venprox.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; Description: "Abrir Venprox e preparar o terminal"; Flags: nowait postinstall skipifsilent
@@ -57,6 +58,16 @@ Filename: "{app}\{#BuildId}\runtime\electron\Venprox.exe"; Description: "Abrir V
 ; in LOCALAPPDATA\Venprox, outside the installation and remain after uninstall.
 
 [Code]
+function ShortcutRoot(Kind: String): String;
+begin
+  if ExpandConstant('{param:VenproxIsolatedQA|0}') = '1' then
+    Result := ExpandConstant('{app}\qa-shortcuts\') + Kind
+  else if Kind = 'desktop' then
+    Result := ExpandConstant('{userdesktop}')
+  else
+    Result := ExpandConstant('{userprograms}');
+end;
+
 function InstallIdentity(Param: String): String;
 begin
   { Explicit QA mode keeps installation tests separate from the user's app. }

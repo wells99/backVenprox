@@ -1,6 +1,6 @@
 import type { Clock,UnitOfWork } from './ports.js';
 import type { BusinessContext,BusinessRepository } from './business-ports.js';
-export interface SalesFilter {from?:string;to?:string;device_id?:string;session_id?:string;operator_id?:string;customer_id?:string;operation_id?:string;status?:'completed'|'reversed';after?:string;limit?:number}
+export interface SalesFilter {q?:string;payment?:'cash'|'credit'|'debit'|'pix'|'mixed';sort?:'newest'|'oldest';from?:string;to?:string;device_id?:string;session_id?:string;operator_id?:string;customer_id?:string;operation_id?:string;status?:'completed'|'reversed';after?:string;limit?:number}
 export interface ReadRange {from:string;to:string;time_zone:string;device_id?:string;group?:'day'|'hour'}
 export interface ReportEventQuery extends ReadRange {after?:string;limit?:number}
 export interface TerminalReport {download_cursor:string;pending:number;in_flight:number;acknowledged:number;conflicts:number;oldest_pending_at:string|null;last_receipt_at:string|null;phase:string;last_code:string|null;automatic_sync_enabled:boolean;schema_version:number;protocol_version:1}

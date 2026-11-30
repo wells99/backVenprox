@@ -40,6 +40,7 @@
     "test:auth": "node --env-file=.env.b03 --import tsx --test tests/auth.test.ts tests/offline-auth.test.ts",
     "smoke:auth": "node --import tsx scripts/smoke-auth.ts",
     "auth:backup": "node --use-system-ca --env-file=.env.remote --env-file=.env.b04 --import tsx scripts/backup-auth.ts",
+    "auth:offline-policy": "node --use-system-ca --env-file=.env.remote --env-file=.env.b04 --import tsx scripts/configure-offline-auth.ts",
     "business:test:setup": "node --env-file=.env.b03 --import tsx scripts/setup-b05-tests.ts",
     "test:business": "node --env-file=.env.b03 --import tsx --test tests/business.test.ts",
     "financial:test:setup": "node --env-file=.env.b03 --import tsx scripts/setup-financial-tests.ts",

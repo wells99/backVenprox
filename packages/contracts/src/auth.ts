@@ -41,8 +41,8 @@ export const authIpcCommands = Type.Union([
 ]);
 export type AuthIpcCommand = Static<typeof authIpcCommands>;
 export const AuthIpcResponse = Type.Object({ type: Type.Literal('auth.result'), data: Type.Union([
-  Type.Object({ context: ContextSchema }, closed), Type.Object({ ok: Type.Literal(true) }, closed),
-  Type.Object({ paired: Type.Boolean(), device_id: UuidSchema, store_id: UuidSchema, code: Type.Optional(Type.String()), offline_enabled: Type.Boolean() }, closed),
+  Type.Object({ context: ContextSchema, session_expires_at: Type.Optional(Type.String({format:'date-time'})) }, closed), Type.Object({ ok: Type.Literal(true) }, closed),
+  Type.Object({ paired: Type.Boolean(), device_id: UuidSchema, store_id: UuidSchema, code: Type.Optional(Type.String()), offline_enabled: Type.Boolean(), offline_expires_at: Type.Optional(Type.String({format:'date-time'})) }, closed),
 ]), meta: MetaSchema }, closed);
 
 const exampleId = '550e8400-e29b-41d4-a716-446655440000';

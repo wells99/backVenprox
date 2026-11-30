@@ -42,6 +42,7 @@ export class SqliteStore {
       if (existsSync(`${absolute}.maintenance.lock`)) throw new PersistenceError('DATABASE_BUSY',true);
       if (!maintenance && (existsSync(`${absolute}.retired`)||existsSync(`${resolvedPath}.retired`))) throw new PersistenceError('IDENTITY_MISMATCH');
       db = new Database(resolvedPath, { fileMustExist: !provision, timeout: 1000 });
+      db.function('venprox_fold',{deterministic:true},(value:unknown)=>String(value??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase());
       db.pragma('foreign_keys=ON'); db.pragma('journal_mode=WAL'); db.pragma('synchronous=FULL');
       const version = (db.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
       const parts = version.split('.').map(Number);

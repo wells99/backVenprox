@@ -19,6 +19,7 @@ import { provisionAuth } from '../packages/infrastructure/mysql/src/auth-provisi
 import { mysqlMigrations } from '../migrations/mysql/registry.js';
 import { ApplicationError } from '../packages/application/src/application-error.js';
 import { identityGateway } from '../packages/infrastructure/security/src/identity-gateway.js';
+import { changeOfflinePolicy } from '../packages/application/src/offline-policy.js';
 
 test('B04 HTTP/MySQL real: setup único, sessões, CSRF, usuários, convites, terminais e revogação', { skip: !process.env.MYSQL_PASSWORD, timeout: 90000 }, async (t) => {
   assert.equal(process.env.MYSQL_HOST,'127.0.0.1'); assert.equal(process.env.MYSQL_PORT,'3308');
@@ -93,11 +94,15 @@ test('B04 HTTP/MySQL real: setup único, sessões, CSRF, usuários, convites, te
       const disabled = await app.inject({method:'POST',url:'/api/v1/auth/offline-grant',headers:{...operatorHeaders!,'x-device-credential':credential},payload:{}});
       assert.equal(disabled.statusCode,409); assert.equal(disabled.json().error.code,'OFFLINE_DISABLED');
       // Política habilitada somente nesta instalação descartável de teste.
-      await connection.query('UPDATE auth_installation SET offline_ttl_seconds=86400');
+      const policyDeps={storeId,unitOfWork:authUnitOfWork(store),clock:{now:()=>new Date(now)},ids:{generate:randomUUID}};
+      assert.equal((await changeOfflinePolicy(policyDeps,604800,0)).changed,true);
+      assert.equal((await changeOfflinePolicy(policyDeps,604800,0)).changed,false);
+      await assert.rejects(changeOfflinePolicy(policyDeps,0,0),error=>error instanceof ApplicationError&&error.code==='OFFLINE_POLICY_CONFLICT');
       const allowed = await app.inject({method:'POST',url:'/api/v1/auth/offline-grant',headers:{...operatorHeaders!,'x-device-credential':credential},payload:{}});
       assert.equal(allowed.statusCode,200); const context = crypto.verifyGrant(allowed.json().data.authorization,crypto.publicKey());
       assert.equal(context.device_id,deviceId); assert.equal(context.store_id,storeId); assert.equal(context.user_id,operatorId);
       assert.equal(context.permissions.includes('users.manage'),false);
+      assert.equal(Date.parse(context.expires_at)-Date.parse(context.authorized_at),7*86400000);
       assert.equal((await app.inject({method:'POST',url:'/api/v1/auth/offline-grant',headers:{...operatorHeaders!,'x-device-credential':crypto.token()},payload:{}})).statusCode,401);
     });
     await t.test('rotação/revogação mantêm fatos e negam credencial anterior; replay não repete segredo',async () => {
