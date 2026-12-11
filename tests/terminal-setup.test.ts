@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -5,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { provisionTerminal, validateTerminalSetup, decodeInstallationCode } from '../packages/infrastructure/native/src/terminal-setup.js';
+import { provisionTerminal, validateTerminalSetup, decodeInstallationCode, provisionFromCode } from '../packages/infrastructure/native/src/terminal-setup.js';
 import { SqliteStore } from '../packages/infrastructure/sqlite/src/store.js';
 
 test('primeiro uso: valida origem e não aceita caminho, comando ou campos extras', () => {
@@ -41,4 +43,22 @@ test('código de instalação inclui somente central, loja e token; valida vers�
   assert.equal(decodeInstallationCode(encode(value)).storeId,value.storeId);
   for(const change of [{v:2},{origin:'http://external.example'},{origin:'https://central.example/path'},{token:'short'},{path:'C:/other'},{kind:'admin'}])assert.throws(()=>decodeInstallationCode(encode({...value,...change})));
   assert.throws(()=>decodeInstallationCode({...encode(value),path:'C:/other'}));
+});
+
+
+test('ativação retoma resposta perdida e preparação 202 com a mesma identidade',async()=>{
+  const base=await mkdtemp(join(tmpdir(),'venprox-poll-')),storeId=randomUUID(),identities=new Set<string>();let calls=0;
+  const server=createServer(async(request,response)=>{
+    let text='';for await(const chunk of request)text+=chunk;
+    const body=JSON.parse(text) as {installation_id:string};identities.add(body.installation_id);calls++;
+    assert.equal(request.headers['x-venprox-setup-protocol'],'2');
+    if(calls===1){request.socket.destroy();return;}
+    response.setHeader('content-type','application/json');
+    if(calls===2){response.statusCode=202;response.end(JSON.stringify({preparing:true,origin,storeId}));return;}
+    response.end(JSON.stringify({ok:true,origin,storeId}));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');const address=server.address();assert.ok(address&&typeof address==='object');const origin='http://127.0.0.1:'+address.port;
+  const code='VPX1.'+Buffer.from(JSON.stringify({v:1,origin,storeId,token:'T'.repeat(43)})).toString('base64url');
+  try{const result=await provisionFromCode({base,node:process.execPath,maintenance:resolve('dist/apps/maintenance/src/main.js')},{code});assert.equal(result.configured,true);assert.equal(calls,3);assert.equal(identities.size,1);const config=parseEnv(await readFile(join(base,'config/local.env'),'utf8'));assert.equal(config.AUTH_API_ORIGIN,origin);assert.ok(identities.has(config.DEVICE_ID!));}
+  finally{await new Promise<void>(done=>server.close(()=>done()));assert.ok(base.startsWith(tmpdir())&&base.includes('venprox-poll-'));await rm(base,{recursive:true,force:true});}
 });

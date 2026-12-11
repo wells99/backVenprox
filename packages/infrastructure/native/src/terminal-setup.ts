@@ -63,9 +63,19 @@ export function decodeInstallationCode(input: unknown) {
 export async function provisionFromCode(options: {base: string; node: string; maintenance: string}, input: unknown) {
   const code=decodeInstallationCode(input);
   return provisionTerminal({...options,...(code.invitation?{invitation:code.token}:{activate:async(deviceId:string)=>{
-    const response=await fetch(code.origin+'/api/installation/activate',{method:'POST',redirect:'error',headers:{'content-type':'application/json',origin:code.origin},body:JSON.stringify({store_id:code.storeId,token:code.token,installation_id:deviceId}),signal:AbortSignal.timeout(120000)});
-    if(!response.ok)throw new Error('SETUP_ACTIVATION_REJECTED');
-    const data:unknown=await response.json();
-    if(!data||typeof data!=='object'||!('ok'in data)||data.ok!==true||!('origin'in data)||data.origin!==code.origin||!('storeId'in data)||data.storeId!==code.storeId)throw new Error('SETUP_ACTIVATION_RESPONSE_INVALID');
+    const deadline=Date.now()+240000;
+    while(Date.now()<deadline){
+      let response:Response;
+      try{response=await fetch(code.origin+'/api/installation/activate',{method:'POST',redirect:'error',headers:{'content-type':'application/json',origin:code.origin,'x-venprox-setup-protocol':'2'},body:JSON.stringify({store_id:code.storeId,token:code.token,installation_id:deviceId}),signal:AbortSignal.timeout(20000)});}
+      catch{await new Promise(resolve=>setTimeout(resolve,2000));continue;}
+      if([502,503,504].includes(response.status)){await new Promise(resolve=>setTimeout(resolve,2000));continue;}
+      if(!response.ok)throw new Error('SETUP_ACTIVATION_REJECTED');
+      let data:unknown;try{data=await response.json();}catch{await new Promise(resolve=>setTimeout(resolve,2000));continue;}
+      if(!data||typeof data!=='object'||!('origin'in data)||data.origin!==code.origin||!('storeId'in data)||data.storeId!==code.storeId)throw new Error('SETUP_ACTIVATION_RESPONSE_INVALID');
+      if(response.status===202&&'preparing'in data&&data.preparing===true){await new Promise(resolve=>setTimeout(resolve,2000));continue;}
+      if(response.status===200&&'ok'in data&&data.ok===true)return;
+      throw new Error('SETUP_ACTIVATION_RESPONSE_INVALID');
+    }
+    throw new Error('SETUP_ACTIVATION_TIMEOUT');
   }})},{origin:code.origin,storeId:code.storeId});
 }
