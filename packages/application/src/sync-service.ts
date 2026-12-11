@@ -3,6 +3,7 @@ import { SyncRejection, type SyncDependencies, type SyncEnvelope, type SyncRecei
 import { SyncHandlers } from './sync-handlers.js';
 import { validSequence } from '../../domain/src/sync.js';
 import type { Permission } from '../../domain/src/authorization.js';
+import { hasCreditClockDifference } from '../../domain/src/credit.js';
 export class SyncService {
   constructor(readonly deps:SyncDependencies){}
   private async run<T>(credential:string,work:(tx:SyncTransaction,device:SyncDevice)=>Promise<T>):Promise<T>{return this.deps.unitOfWork.run(async(tx)=>{
@@ -27,6 +28,7 @@ export class SyncService {
   private permission(type:string,payload:unknown):Permission|undefined {
     if(type==='customers.proposal.v1'){const p=payload as {base_version:number;proposal:{confirmation_state?:string}};if(p.base_version===0&&p.proposal.confirmation_state==='local_pending')return 'sales.create';}
     if(type.startsWith('bill_reminder.')||type.startsWith('reminder_occurrence.'))return 'settings.manage';
+    if(type==='credit.recorded.v1'||type==='credit.recorded.v2')return 'credit.manage';
     if(type==='customer.created.v1')return 'sales.create';
     if(/^(product|category|customer)\.(created|updated)\.v1$/.test(type))return 'catalog.write';
     if(type==='cash.opened')return 'cash.open';if(type==='cash.closed')return 'cash.close';if(type==='cash.movement_recorded')return 'cash.adjust';if(type==='sale.completed')return 'sales.create';if(type==='sale.reversed')return 'sales.reverse';if(type==='stock.projection.rebuilt.v1')return 'recovery.manage';if(type.startsWith('stock.'))return 'stock.adjust';if(type.startsWith('settings.')||type==='terminal.settings.updated.v1')return 'settings.manage';if(/^(products|categories|customers)\.proposal/.test(type))return 'catalog.write';return undefined;
@@ -47,10 +49,16 @@ export class SyncService {
     if(device.id!==e.device_id)throw new ApplicationError('SCOPE_MISMATCH','Origem inválida.','forbidden');let hash:string,canonical=true;
     try{hash=this.deps.hashEnvelope(e);}catch{hash=this.deps.digest(JSON.stringify(e));canonical=false;}
     const prior=await tx.sync.inbox(e.operation_id),collision=await tx.sync.inboxSequence(e.device_id,e.device_seq);
-    if(prior){if(prior.device_id===e.device_id&&prior.payload_hash===e.payload_hash&&prior.envelope_hash===hash){const receipt=JSON.parse(prior.receipt_json) as SyncReceipt;return receipt.status==='applied'?{...receipt,status:'duplicate',code:'DUPLICATE'}:receipt;}
-      return this.incident(tx,e,this.receipt(e,'conflict','OPERATION_CONTENT_CONFLICT'));}
-    if(collision)return this.incident(tx,e,this.receipt(e,'conflict','DEVICE_SEQUENCE_CONFLICT'));
-    const at=this.deps.clock.now().toISOString();await tx.sync.insertInbox({operation_id:e.operation_id,store_id:e.store_id,device_id:e.device_id,device_seq:e.device_seq,payload_hash:e.payload_hash,envelope_hash:hash,envelope_json:JSON.stringify(e),receipt_json:JSON.stringify(this.receipt(e,'blocked','PROCESSING')),state:'processing',received_at:at});
+    let retryClockValidation=false,priorReceipt:SyncReceipt|undefined;
+    if(prior){
+      if(prior.device_id!==e.device_id||prior.payload_hash!==e.payload_hash||prior.envelope_hash!==hash)return this.incident(tx,e,this.receipt(e,'conflict','OPERATION_CONTENT_CONFLICT'));
+      priorReceipt=JSON.parse(prior.receipt_json) as SyncReceipt;
+      retryClockValidation=prior.state==='quarantined'&&priorReceipt.code==='INVALID_CREDIT_EVENT'&&hasCreditClockDifference(e.type,e.payload,e.occurred_at_device);
+      if(!retryClockValidation)return priorReceipt.status==='applied'?{...priorReceipt,status:'duplicate',code:'DUPLICATE'}:priorReceipt;
+    }
+    if(collision&&!retryClockValidation)return this.incident(tx,e,this.receipt(e,'conflict','DEVICE_SEQUENCE_CONFLICT'));
+    const at=this.deps.clock.now().toISOString();
+    if(!retryClockValidation)await tx.sync.insertInbox({operation_id:e.operation_id,store_id:e.store_id,device_id:e.device_id,device_seq:e.device_seq,payload_hash:e.payload_hash,envelope_hash:hash,envelope_json:JSON.stringify(e),receipt_json:JSON.stringify(this.receipt(e,'blocked','PROCESSING')),state:'processing',received_at:at});
     await tx.sync.savepoint();
     try{
       if(!validSequence(e.device_seq))throw new SyncRejection('quarantined','INVALID_DEVICE_SEQUENCE');
@@ -64,6 +72,8 @@ export class SyncService {
       await tx.audit.append({operation_id:e.operation_id,store_id:e.store_id,device_id:e.device_id,occurred_at:e.occurred_at_device,action:e.type,actor_user_id:e.origin_authorization.context.user_id,permissions_version:e.origin_authorization.context.permissions_version,authorization_id:e.origin_authorization.context.authorization_id,authorization_origin:e.origin_authorization.context.authorization_origin});
       await this.deps.publication.publish(tx,e,result);
       const receipt=this.receipt(e,'applied','APPLIED',result);await tx.sync.finishInbox(e.operation_id,'applied',JSON.stringify(receipt));await tx.sync.advance(e.device_id,e.device_seq);return receipt;
-    }catch(error){if(!(error instanceof SyncRejection))throw error;await tx.sync.rollbackEffects();const receipt=this.receipt(e,error.status,error.code);await tx.audit.append({operation_id:e.operation_id,store_id:e.store_id,device_id:e.device_id,occurred_at:at,action:`sync.${error.status}`});await tx.sync.finishInbox(e.operation_id,error.status,JSON.stringify(receipt));return receipt;}
+    }catch(error){if(!(error instanceof SyncRejection))throw error;await tx.sync.rollbackEffects();const receipt=this.receipt(e,error.status,error.code);
+      if(retryClockValidation&&priorReceipt?.status===receipt.status&&priorReceipt.code===receipt.code)return priorReceipt;
+      await tx.audit.append({operation_id:e.operation_id,store_id:e.store_id,device_id:e.device_id,occurred_at:at,action:retryClockValidation?'sync.validation_retry_rejected':`sync.${error.status}`});await tx.sync.finishInbox(e.operation_id,error.status,JSON.stringify(receipt));return receipt;}
   });}
 }

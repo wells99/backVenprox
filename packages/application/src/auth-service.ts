@@ -31,6 +31,8 @@ export class AuthService {
     if (!session || session.revoked_at || session.access_expires <= this.now() || session.store_id !== this.deps.storeId) throw denied();
     const user = await repo.user(session.user_id);
     if (!user?.active || user.store_id !== this.deps.storeId) throw denied();
+    if(!(await repo.installation()).activated_at)throw new ApplicationError('STORE_ACTIVATION_REQUIRED','Ative a loja com o código recebido.','forbidden');
+    if(await repo.initialPasswordUser()===user.id)throw new ApplicationError('PASSWORD_CHANGE_REQUIRED','Troque a senha inicial para continuar.','forbidden');
     return { store_id: user.store_id, user_id: user.id, device_id: null, permissions: await repo.rolePermissions(user.role), permissions_version: user.permissions_version,
       authorization_id: session.id, authorization_origin: 'online', authorized_at: this.now(), expires_at: session.access_expires };
   }
@@ -52,11 +54,45 @@ export class AuthService {
     return this.deps.unitOfWork.run(async (tx) => {
       const installation = await tx.auth.installation();
       if (installation.activated_at || installation.setup_expires <= this.now() || installation.setup_hash !== this.deps.crypto.digest(input.installation_token)) throw conflict('SETUP_ALREADY_COMPLETED');
+      if((await tx.auth.users()).length)throw new ApplicationError('SETUP_USE_ACTIVATION_CODE','Use a ativação por código desta loja.','conflict');
       const user: AuthUser = { id: userId, store_id: this.deps.storeId, login_key: input.login, name: input.name, password_hash: hash, role: 'admin', active: true, permissions_version: 1, version: 1 };
       await tx.auth.saveUser(user);
       await tx.auth.saveInstallation({ ...installation, activated_at: this.now(), setup_hash: '', store_name: input.store_name });
       await this.audit(tx, 'setup.activated',undefined,undefined,{user_id:user.id,permissions_version:1,authorization_id:this.deps.storeId,authorization_origin:'setup'});
       return publicUser(user);
+    });
+  }
+  async activateCode(token: string, ip: string) {
+    const admitted=await this.deps.unitOfWork.run(({auth})=>this.reserve(auth,`setup:${ip}`,10));
+    if(!admitted)throw new ApplicationError('AUTH_RATE_LIMITED','Aguarde antes de tentar novamente.','rate_limited',true,900);
+    return this.deps.unitOfWork.run(async(tx)=>{
+      const installation=await tx.auth.installation();
+      if(installation.activated_at || installation.setup_expires<=this.now() || installation.setup_hash!==this.deps.crypto.digest(token) || !await tx.auth.initialPasswordUser())throw new ApplicationError('SETUP_UNAVAILABLE','Código inválido, expirado ou já utilizado.','forbidden');
+      await tx.auth.saveInstallation({...installation,activated_at:this.now(),setup_hash:''});
+      await this.audit(tx,'setup.code_activated',undefined,undefined,{authorization_id:this.deps.storeId,authorization_origin:'setup'});
+      return {ok:true as const};
+    });
+  }
+  async changeInitialPassword(login: string, password: string, newPassword: string, ip: string) {
+    if(newPassword.length<12 || newPassword.length>128 || newPassword===password)throw new ApplicationError('INVALID_NEW_PASSWORD','Use uma nova senha de 12 a 128 caracteres.','content');
+    const candidate=await this.deps.unitOfWork.run(async({auth})=>{
+      if(!await this.reserve(auth,`login-ip:${ip}`,30)||!await this.reserve(auth,`login-user:${login}`,10))return {limited:true,user:undefined};
+      return {limited:false,user:await auth.userByLogin(login)};
+    });
+    if(candidate.limited)throw new ApplicationError('AUTH_RATE_LIMITED','Aguarde antes de tentar novamente.','rate_limited',true,900);
+    if(!await this.deps.crypto.verifyPassword(candidate.user?.password_hash??await this.dummyHash,password)||!candidate.user?.active)throw invalid();
+    const hash=await this.deps.crypto.hashPassword(newPassword);
+    return this.deps.unitOfWork.run(async(tx)=>{
+      const installation=await tx.auth.installation(),user=await tx.auth.user(candidate.user!.id);
+      if(!installation.activated_at)throw new ApplicationError('STORE_ACTIVATION_REQUIRED','Ative a loja com o código recebido.','forbidden');
+      if(!user?.active || user.password_hash!==candidate.user!.password_hash || await tx.auth.initialPasswordUser()!==user.id)throw conflict('INITIAL_PASSWORD_ALREADY_CHANGED');
+      await tx.auth.saveUser({...user,password_hash:hash,version:user.version+1,permissions_version:user.permissions_version+1});
+      await tx.auth.completeInitialPassword(this.now());
+      await tx.auth.revokeUserSessions(user.id,this.now());
+      await tx.auth.revokeGrants(user.id,null,this.now());
+      await tx.auth.saveLimit({bucket:this.deps.crypto.digest(`login-user:${login}`),store_id:this.deps.storeId,attempts:0,window_started:this.now()});
+      await this.audit(tx,'auth.initial_password_changed',undefined,undefined,{user_id:user.id,permissions_version:user.permissions_version+1,authorization_id:this.deps.storeId,authorization_origin:'setup'});
+      return {ok:true as const};
     });
   }
   async login(login: string, password: string, ip: string, firstDeviceId?: string,sessionHours=1) {
@@ -75,6 +111,8 @@ export class AuthService {
     return this.deps.unitOfWork.run(async (tx) => {
       const user = await tx.auth.user(candidate.user!.id);
       if (!user?.active || user.password_hash !== candidate.user!.password_hash || user.version !== candidate.user!.version) throw invalid();
+      if(!(await tx.auth.installation()).activated_at)throw new ApplicationError('STORE_ACTIVATION_REQUIRED','Ative a loja com o código recebido.','forbidden');
+      if(await tx.auth.initialPasswordUser()===user.id)throw new ApplicationError('PASSWORD_CHANGE_REQUIRED','Troque a senha inicial para continuar.','forbidden');
       const session: AuthSession = { id: sessionId, store_id: this.deps.storeId, user_id: user.id, access_hash: this.deps.crypto.digest(access), refresh_hash: this.deps.crypto.digest(refresh),
         csrf_hash: this.deps.crypto.digest(csrf), access_expires: this.after(sessionHours*3600), refresh_expires: this.after(604800), revoked_at: null };
       await tx.auth.saveSession(session); let context=await this.context(tx.auth,session); let device: { device_id:string;store_id:string;code:string;device_credential:string;grant_public_key:string }|undefined;

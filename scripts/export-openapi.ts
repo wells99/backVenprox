@@ -8,7 +8,7 @@ import type { AuthHttpService } from '../apps/api/src/routes/auth.js';
 
 // Só registra contratos; este script não abre servidor nem executa casos de uso.
 const unavailable = (): never => { throw new Error('CONTRACT_EXPORT_ONLY'); };
-const contractService: AuthHttpService = { authenticate:unavailable,activate:unavailable,login:unavailable,checkCsrf:unavailable,
+const contractService: AuthHttpService = { activateCode:unavailable,changeInitialPassword:unavailable,authenticate:unavailable,activate:unavailable,login:unavailable,checkCsrf:unavailable,
   refresh:unavailable,logout:unavailable,me:unavailable,users:unavailable,createUser:unavailable,updateUser:unavailable,
   invitation:unavailable,enroll:unavailable,devices:unavailable,changeDevice:unavailable,offlineGrant:unavailable };
 

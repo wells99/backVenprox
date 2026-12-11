@@ -1,3 +1,4 @@
+import { CreditService } from '../../../packages/application/src/credit-service.js';
 import { readdir,readFile } from 'node:fs/promises';
 import { dirname,join } from 'node:path';
 import { RecoveryService } from '../../../packages/application/src/recovery.js';
@@ -70,6 +71,7 @@ try {
   const cash=business?new CashService(business):undefined;
   const sales=business?new SalesService(business,async()=>String((await localAuth?.deviceStatus())?.code??'')):undefined;
   const reversal=business?new ReversalService(business):undefined,closure=business?new ClosureService(business):undefined;
+  const credit=business?new CreditService(business,async()=>String((await localAuth?.deviceStatus())?.code??'')):undefined;
   const reminders=business?new ReminderService(business):undefined;
   const reads='store'in sqlite&&sqlite.store instanceof SqliteStore?new ReadService({unitOfWork:sqliteReadUnitOfWork(sqlite.store),storeId:config.identity!.store_id,deviceId:config.identity!.device_id,local:true,clock:systemClock}):undefined;
   if ('store' in sqlite && sqlite.store instanceof SqliteStore && process.env.AUTH_API_ORIGIN) {
@@ -85,7 +87,7 @@ try {
   const resolutions=coordinator&&request?new LocalSyncResolutionService(coordinator,async(device,id,command)=>(await request('/api/v1/admin/sync-resolutions',device,ResolutionResponse,command,true,{'idempotency-key':id})).data as ResolutionResult):undefined;
   if(coordinator)await coordinator.deps.unitOfWork.run((tx)=>tx.replica.state(config.syncEnabled?'starting':'disabled',null,systemClock.now().toISOString(),config.syncEnabled));
   const synchronization=config.syncEnabled&&coordinator?syncLoop(()=>coordinator.cycle(),config.syncPollMs,()=>logger.warn({event:'sync_cycle_unavailable'},'Ciclo de sincronização interrompido; pendências preservadas.')):undefined;
-  const wakeAfterWrite=new Set(['cash.open','cash.registerSupply','cash.registerWithdrawal','cash.close','sales.complete','sales.reverse','products.proposeCreate','products.proposeUpdate','categories.proposeUpdate','customers.createMinimal','customers.proposeUpdate','reminders.save','reminders.resolve','reminders.stop','settings.change','settings.changeTerminal','stock.registerEntry','stock.adjustCount','stock.rebuildProjection']);
+  const wakeAfterWrite=new Set(['credit.record','cash.open','cash.registerSupply','cash.registerWithdrawal','cash.close','sales.complete','sales.reverse','products.proposeCreate','products.proposeUpdate','categories.proposeCreate','categories.proposeUpdate','customers.createMinimal','customers.proposeUpdate','reminders.save','reminders.resolve','reminders.stop','settings.change','settings.changeTerminal','stock.registerEntry','stock.adjustCount','stock.rebuildProjection']);
   const backupDirectory=process.env.LOCAL_BACKUP_DIRECTORY??join(dirname(config.databasePath),'backups');
   const backups=process.env.RECOVERY_KEY_FILE&&recovery?syncLoop(async()=>{let last=0;const entries=await readdir(backupDirectory).catch(()=>[] as string[]);for(const id of entries){if(!/^[a-f0-9-]{36}$/.test(id))continue;try{const m=JSON.parse(await readFile(join(backupDirectory,id,'manifest.json'),'utf8')) as {descriptor:{created_at:string}};last=Math.max(last,Date.parse(m.descriptor.created_at)||0);}catch{/* Incomplete copies do not prove a backup. */}}if(Date.now()-last>=config.backupIntervalHours*3600000)await recovery.port.prepare();},60000,()=>logger.warn({event:'backup_unavailable'},'Backup diário não confirmado; confira a configuração e o destino externo.')):undefined;
   // Mantém o processo dedicado vivo também na execução manual, sem abrir porta TCP.
@@ -141,7 +143,7 @@ try {
       try{
         if(!localAuth||!catalog||!stock)throw new ApplicationError('BUSINESS_NOT_CONFIGURED','Operação local não configurada.','unavailable');
         const {context}=await localAuth.getContext();
-        const data=await executeBusiness(message,context,catalog,stock,cash,sales,reversal,closure,reminders);
+        const data=await executeBusiness(message,context,catalog,stock,cash,sales,reversal,closure,reminders,credit);
         if(wakeAfterWrite.has(message.type))synchronization?.wake();
         const result=businessEnvelope(data,message.request_id);
         if(!Value.Check(BusinessIpcResponse,result))throw new Error('INVALID_IPC_OUTPUT');
@@ -158,6 +160,7 @@ try {
         if (!localAuth) throw new ApplicationError('AUTH_NOT_CONFIGURED','Identidade local não configurada.','unavailable');
         let data: unknown;
         switch (message.type) {
+          case 'auth.changeInitialPassword': data=await localAuth.changeInitialPassword(normalizeLoginKey(message.login),message.password,message.new_password);break;
           case 'device.enroll': data = await localAuth.enroll(message.invitation_token); break;
           case 'device.getStatus': data = await localAuth.deviceStatus(); break;
           case 'auth.loginOnline': data = await localAuth.loginOnline(normalizeLoginKey(message.login),message.password); break;

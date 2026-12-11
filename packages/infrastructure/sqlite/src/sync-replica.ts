@@ -1,3 +1,8 @@
+import type { CreditPaymentSale, CreditPaymentReversal } from '../../../application/src/credit-sale.js';
+import type { Sale, SaleItem, SalePayment } from '../../../application/src/sales-ports.js';
+import type { SaleReversal, ReversalItem, RefundPayment } from '../../../application/src/reversal-ports.js';
+import type { CashSession } from '../../../application/src/cash-ports.js';
+import type { CreditEntry } from '../../../application/src/credit-ports.js';
 import type Database from 'better-sqlite3';
 import type { SqliteStore } from './store.js';
 import { localSyncRepository } from './local-sync.js';
@@ -10,8 +15,8 @@ import type { PublishedChange,SnapshotManifest,SnapshotPage,SnapshotRecord } fro
 import { catalogText,catalogSearchKey,units } from '../../../domain/src/catalog-stock.js';
 import { assertUuid } from '../../persistence/src/shared.js';
 import { syncStockQuantity } from './sync-stock.js';
-const allowedTables=new Set(['categories','products','product_barcodes','customers','store_settings','bill_reminders','reminder_occurrences','auth_roles','auth_users','stock_balances','auth_devices','stock_movements','cash_sessions','cash_movements','sales','sale_items','sale_payments','sale_reversals','reversal_items','refund_payments','cash_closures','server_device_state','server_session_frontiers','server_cash_reconciliations','server_catalog_proposals','audit_log','server_sync_resolutions']);
-const knownEvent=(type:string)=>/^(category|product|customer)\.(created|updated)\.v1$/.test(type)||/^(bill_reminder\.(created|updated|stopped)|reminder_occurrence\.(postponed|resolved))\.v1$/.test(type)||['settings.updated.v1','cash.opened','cash.movement_recorded','cash.closed','sale.completed','sale.reversed','stock.entry.v1','stock.count.v1','stock.projection.rebuilt.v1','terminal.settings.updated.v1','authorization.user.updated.v1','authorization.device.updated.v1','sync.proposal.resolved.v1','sync.resolution.confirmed.v1'].includes(type)||/^(products|categories|customers|settings)\.proposal(?:\.conflict)?\.v1$/.test(type);
+const allowedTables=new Set(['credit_entries','categories','products','product_barcodes','customers','store_settings','bill_reminders','reminder_occurrences','auth_roles','auth_users','stock_balances','auth_devices','stock_movements','cash_sessions','cash_movements','sales','sale_items','sale_payments','sale_reversals','reversal_items','refund_payments','cash_closures','server_device_state','server_session_frontiers','server_cash_reconciliations','server_catalog_proposals','audit_log','server_sync_resolutions']);
+const knownEvent=(type:string)=>/^(category|product|customer)\.(created|updated)\.v1$/.test(type)||/^(bill_reminder\.(created|updated|stopped)|reminder_occurrence\.(postponed|resolved))\.v1$/.test(type)||['credit.recorded.v1','credit.recorded.v2','settings.updated.v1','cash.opened','cash.movement_recorded','cash.closed','sale.completed','sale.reversed','stock.entry.v1','stock.count.v1','stock.projection.rebuilt.v1','terminal.settings.updated.v1','authorization.user.updated.v1','authorization.device.updated.v1','sync.proposal.resolved.v1','sync.resolution.confirmed.v1'].includes(type)||/^(products|categories|customers|settings)\.proposal(?:\.conflict)?\.v1$/.test(type);
 const fail=(code:string)=>new ApplicationError(code,'Não foi possível aplicar o download; a base e as pendências anteriores foram preservadas.','conflict');
 const integer=(value:unknown)=>{if(typeof value!=='number'&&typeof value!=='string'||typeof value==='string'&&!/^-?(0|[1-9][0-9]*)$/.test(value))throw fail('SYNC_NUMBER_INVALID');const n=Number(value);if(!Number.isSafeInteger(n))throw fail('SYNC_NUMBER_INVALID');return n;};
 const uuid=(value:unknown)=>{if(typeof value!=='string')throw fail('SYNC_ID_INVALID');assertUuid(value);return value;};
@@ -85,7 +90,34 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
     if(c.event_version!==1&&c.event_version!==2)throw fail('SYNC_EVENT_UPGRADE_REQUIRED');
     if(one('SELECT 1 FROM sync_received_operations WHERE operation_id=?',[c.operation_id]))return;
     const p=c.payload as Record<string,unknown>;
-    if(/^(category|product|customer)\.(created|updated)\.v1$/.test(c.type)){const root=c.type.split('.')[0]!,kind=root==='category'?'categories':root==='product'?'products':'customers',value=p[root] as Record<string,unknown>;await catalog(kind,root==='customer'?{...value,confirmation_state:'confirmed'}:value);}
+    if(c.type==='credit.recorded.v1'||c.type==='credit.recorded.v2'){
+      const entry=p.entry as CreditEntry;if(entry.store_id!==storeId)throw fail('SYNC_RECORD_SCOPE_MISMATCH');
+      if(c.type==='credit.recorded.v2'){
+        // Keep linked payment facts available for a credit reversal on another terminal.
+        // Foreign sessions are closed local references, never a second open cash drawer.
+        const session=async(id:string)=>{
+          if(await business.cashSession(id))return;
+          const opening=rows('event:cash.opened').find(row=>(row.session as CashSession|undefined)?.id===id)?.session as CashSession|undefined;
+          if(!opening||opening.store_id!==storeId)throw fail('SYNC_CREDIT_CASH_DEPENDENCY_MISSING');
+          await business.insertCashSession({...opening,status:opening.device_id===deviceId?opening.status:'closed'});
+        };
+        const sale=p.sale as CreditPaymentSale|undefined,reversal=p.reversal as CreditPaymentReversal|undefined;
+        if(sale&&!await business.sale(sale.sale.id)){
+          if(sale.sale.store_id!==storeId||sale.sale.id!==entry.id)throw fail('SYNC_RECORD_SCOPE_MISMATCH');
+          await session(sale.sale.session_id);await business.insertSale({...sale.sale,authorization_context:JSON.stringify({source:'server_received',operation_id:c.operation_id}),completion_hash:syncHashValue(sale.sale)});
+          for(const item of sale.items)await business.insertSaleItem(item);
+          for(const payment of sale.payments)await business.insertSalePayment(payment);
+        }
+        if(reversal&&!await business.reversalForSale(reversal.reversal.sale_id)){
+          if(reversal.reversal.store_id!==storeId||reversal.reversal.id!==entry.id)throw fail('SYNC_RECORD_SCOPE_MISMATCH');
+          await session(reversal.reversal.session_id);await business.insertReversal({...reversal.reversal,authorization_context:JSON.stringify({source:'server_received',operation_id:c.operation_id})});
+          for(const item of reversal.items)await business.insertReversalItem(item);
+          for(const payment of reversal.payments)await business.insertRefundPayment(payment);
+        }
+      }
+      if(!await business.creditEntry(entry.id))await business.insertCreditEntry(entry);
+    }
+    else if(/^(category|product|customer)\.(created|updated)\.v1$/.test(c.type)){const root=c.type.split('.')[0]!,kind=root==='category'?'categories':root==='product'?'products':'customers',value=p[root] as Record<string,unknown>;await catalog(kind,root==='customer'?{...value,confirmation_state:'confirmed'}:value);}
     else if(c.type==='settings.updated.v1')await catalog('store_settings',p.settings as Record<string,unknown>);
     else if(c.type==='customer.created.v1')await catalog('customers',{...(p.customer as Record<string,unknown>),confirmation_state:'confirmed'});
     else if(c.type==='customers.proposal.v1'&&p.base_version===0&&(p.proposal as {confirmation_state?:string}).confirmation_state==='local_pending')await catalog('customers',{...(p.proposal as Record<string,unknown>),confirmation_state:'confirmed'});
@@ -112,12 +144,12 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
       await balances();run('UPDATE sync_state SET download_cursor=? WHERE store_id=? AND device_id=?',[page.next_cursor,storeId,deviceId]);
     },
     staged:async()=>{const row=one<{manifest_json:string}>("SELECT manifest_json FROM sync_snapshot_staging WHERE state='downloading' ORDER BY rowid DESC LIMIT 1");return row?JSON.parse(row.manifest_json) as SnapshotManifest:undefined;},
-    stage:async(manifest)=>{if(manifest.store_id!==storeId||manifest.device_id!==deviceId||manifest.state!=='ready'||![14,17].includes(manifest.schema_version)||manifest.protocol_version!==1||manifest.event_version!==2||manifest.device_received_seq===undefined||manifest.pages.some((p,i)=>p.page!==i))throw fail('SYNC_SNAPSHOT_INCOMPATIBLE');run("UPDATE sync_snapshot_staging SET state='expired' WHERE state='downloading' AND id<>?",[manifest.id]);run("INSERT INTO sync_snapshot_staging VALUES(?,?,'downloading') ON CONFLICT(id) DO NOTHING",[manifest.id,JSON.stringify(manifest)]);},
+    stage:async(manifest)=>{if(manifest.store_id!==storeId||manifest.device_id!==deviceId||manifest.state!=='ready'||![14,17,19].includes(manifest.schema_version)||manifest.protocol_version!==1||manifest.event_version!==2||manifest.device_received_seq===undefined||manifest.pages.some((p,i)=>p.page!==i))throw fail('SYNC_SNAPSHOT_INCOMPATIBLE');run("UPDATE sync_snapshot_staging SET state='expired' WHERE state='downloading' AND id<>?",[manifest.id]);run("INSERT INTO sync_snapshot_staging VALUES(?,?,'downloading') ON CONFLICT(id) DO NOTHING",[manifest.id,JSON.stringify(manifest)]);},
     stagedPages:async(id)=>(db.prepare('SELECT page_number FROM sync_snapshot_pages WHERE snapshot_id=? ORDER BY page_number').all(id) as {page_number:number}[]).map((r)=>r.page_number),
     stagePage:async(id,page)=>{const manifest=JSON.parse(one<{manifest_json:string}>('SELECT manifest_json FROM sync_snapshot_staging WHERE id=?',[id])!.manifest_json) as SnapshotManifest;const entry=manifest.pages.find((p)=>p.page===page.page);if(!entry||entry.checksum!==page.checksum||syncHashValue(page.records)!==page.checksum||page.records.length!==entry.records)throw fail('SYNC_SNAPSHOT_CHECKSUM_INVALID');run('INSERT INTO sync_snapshot_pages VALUES(?,?,?) ON CONFLICT DO NOTHING',[id,page.page,JSON.stringify(page)]);},
     install:async(id)=>{
       const row=one<{manifest_json:string}>('SELECT manifest_json FROM sync_snapshot_staging WHERE id=?',[id]);if(!row)throw fail('SYNC_SNAPSHOT_MISSING');const manifest=JSON.parse(row.manifest_json) as SnapshotManifest;
-      const modules=new Set(['catalog','identity_references','stock','cash','sales','reversals','credit','reminders']);for(const [module,version]of Object.entries(manifest.modules))if(version>1||version>0&&!modules.has(module)||version>0&&module==='credit')throw fail('SYNC_MODULE_UPGRADE_REQUIRED');if(manifest.modules.reminders===1&&manifest.schema_version<17)throw fail('SYNC_MODULE_UPGRADE_REQUIRED');
+      const modules=new Set(['catalog','identity_references','stock','cash','sales','reversals','credit','reminders']);for(const [module,version]of Object.entries(manifest.modules))if(version>1||version>0&&!modules.has(module))throw fail('SYNC_MODULE_UPGRADE_REQUIRED');if(manifest.modules.reminders===1&&manifest.schema_version<17)throw fail('SYNC_MODULE_UPGRADE_REQUIRED');
       const seq=one<{seq:string}>('SELECT CAST(sequence_value AS TEXT) AS seq FROM device_sequences WHERE store_id=? AND device_id=?',[storeId,deviceId])?.seq??'0';if(BigInt(manifest.device_received_seq??'0')>BigInt(seq))throw fail('SYNC_RECOVERY_REQUIRED');
       const state=await runtime();if(BigInt(manifest.cut_cursor)<BigInt(state.cursor))throw fail('SYNC_SNAPSHOT_STALE');
       const pages=(db.prepare('SELECT page_json FROM sync_snapshot_pages WHERE snapshot_id=? ORDER BY page_number').all(id) as {page_json:string}[]).map((r)=>JSON.parse(r.page_json) as SnapshotPage);
@@ -129,6 +161,32 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
       run('DELETE FROM sync_received_rows');run('DELETE FROM sync_stock_base');run('DELETE FROM sync_received_operations');
       for(const r of records)record(r.table,r.value);
       for(const kind of ['categories','products','customers','store_settings'] as const)for(const v of rows(kind))await catalog(kind,v);
+      for(const v of rows('credit_entries')){const entry=v as unknown as CreditEntry;if(!await business.creditEntry(entry.id))await business.insertCreditEntry(entry);}
+      // Only materialize linked fiado facts; ordinary received sales stay in their existing projection.
+      const receivedContext=JSON.stringify({source:'server_received',snapshot_id:id});
+      const paymentSession=async(sessionId:string)=>{
+        if(await business.cashSession(sessionId))return;
+        const session=rows('cash_sessions').find(v=>v.id===sessionId);
+        if(!session)throw fail('SYNC_CREDIT_CASH_DEPENDENCY_MISSING');
+        const reference=session as unknown as CashSession;
+        await business.insertCashSession({...reference,status:reference.device_id===deviceId?reference.status:'closed'});
+      };
+      for(const value of rows('sales')){
+        const sale=value as unknown as Sale;
+        if(!await business.creditEntry(sale.id)||await business.sale(sale.id))continue;
+        await paymentSession(sale.session_id);
+        await business.insertSale({...sale,authorization_context:receivedContext,completion_hash:syncHashValue(value)});
+        for(const item of rows('sale_items').filter(v=>v.sale_id===sale.id))await business.insertSaleItem(item as unknown as SaleItem);
+        for(const payment of rows('sale_payments').filter(v=>v.sale_id===sale.id))await business.insertSalePayment(payment as unknown as SalePayment);
+      }
+      for(const value of rows('sale_reversals')){
+        const reversal=value as unknown as SaleReversal;
+        if(!await business.creditEntry(reversal.sale_id)||await business.reversalForSale(reversal.sale_id))continue;
+        await paymentSession(reversal.session_id);
+        await business.insertReversal({...reversal,authorization_context:receivedContext});
+        for(const item of rows('reversal_items').filter(v=>v.reversal_id===reversal.id))await business.insertReversalItem(item as unknown as ReversalItem);
+        for(const payment of rows('refund_payments').filter(v=>v.reversal_id===reversal.id))await business.insertRefundPayment(payment as unknown as RefundPayment);
+      }
       for(const v of rows('bill_reminders'))await reminderRule(v as unknown as BillReminder);
       for(const v of rows('reminder_occurrences'))await reminderOccurrence(v as unknown as ReminderOccurrence);
       for(const v of rows('stock_balances'))run('INSERT INTO sync_stock_base VALUES(?,?)',[uuid(v.product_id),integer(v.quantity_milli)]);

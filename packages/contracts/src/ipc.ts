@@ -14,6 +14,8 @@ export const LocalDiagnosticsSchema = Type.Object({
 export const LocalErrorSchema = Type.Object({ type: Type.Literal('error'), error: ErrorSchema.properties.error }, { additionalProperties: false });
 export type LocalDiagnostics = Static<typeof LocalDiagnosticsSchema>;
 export const ipcCatalog = {
+  'credit.history':{dto:'businessIpcCommands',permission:'catalog.read',use_case:'CreditService.history',response:'BusinessIpcResponse'},
+  'credit.record':{dto:'businessIpcCommands',permission:'credit.manage',use_case:'CreditService.record',response:'BusinessIpcResponse'},
   'receipts.getPreview':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'receiptText from authorized ReadService.sale',response:'ReceiptPreviewResponse'},
   'receipts.requestPrint':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'ReceiptJournal.print',response:'ReceiptJobResponse'},
   'receipts.getJob':{dto:'receiptCommands',permission:'trusted_frame + sales.read',use_case:'ReceiptJournal.get scoped by sale',response:'ReceiptJobResponse'},
@@ -49,6 +51,7 @@ export const ipcCatalog = {
   'device.enroll': { dto: 'authIpcCommands', permission: 'trusted_supervisor_and_one_time_invitation', use_case: 'enroll', response: 'AuthIpcResponse' },
   'device.getStatus': { dto: 'authIpcCommands', permission: 'trusted_supervisor', use_case: 'deviceStatus', response: 'AuthIpcResponse' },
   'auth.loginOnline': { dto: 'authIpcCommands', permission: 'paired_terminal_and_online_user', use_case: 'loginOnline', response: 'AuthIpcResponse' },
+  'auth.changeInitialPassword': { dto: 'authIpcCommands', permission: 'initial_password_and_activated_store', use_case: 'changeInitialPassword', response: 'AuthIpcResponse' },
   'auth.loginOffline': { dto: 'authIpcCommands', permission: 'paired_terminal_and_signed_unexpired_grant', use_case: 'loginOffline', response: 'AuthIpcResponse' },
   'auth.getContext': { dto: 'authIpcCommands', permission: 'authorized_user', use_case: 'getContext', response: 'AuthIpcResponse' },
   'auth.logout': { dto: 'authIpcCommands', permission: 'trusted_supervisor', use_case: 'logout', response: 'AuthIpcResponse' },
@@ -56,6 +59,7 @@ export const ipcCatalog = {
   'catalog.getPending': { dto:'businessIpcCommands',permission:'catalog.read',use_case:'CatalogService.pending',response:'BusinessIpcResponse' },
   'products.proposeCreate': { dto:'businessIpcCommands',permission:'catalog.write',use_case:'CatalogService.createProduct',response:'BusinessIpcResponse' },
   'products.proposeUpdate': { dto:'businessIpcCommands',permission:'catalog.write',use_case:'CatalogService.updateProduct',response:'BusinessIpcResponse' },
+  'categories.proposeCreate': { dto:'businessIpcCommands',permission:'catalog.write',use_case:'CatalogService.createCategory',response:'BusinessIpcResponse' },
   'categories.proposeUpdate': { dto:'businessIpcCommands',permission:'catalog.write',use_case:'CatalogService.updateCategory',response:'BusinessIpcResponse' },
   'customers.createMinimal': { dto:'businessIpcCommands',permission:'sales.create',use_case:'CatalogService.createCustomer',response:'BusinessIpcResponse' },
   'customers.proposeUpdate': { dto:'businessIpcCommands',permission:'catalog.write',use_case:'CatalogService.updateCustomer',response:'BusinessIpcResponse' },

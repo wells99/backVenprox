@@ -1,3 +1,5 @@
+import { mysqlCreditMigration } from './019-credit.js';
+import { mysqlInitialPasswordMigration } from './020-initial-password.js';
 import { mysqlMaintenanceMigration } from './016-maintenance.js';
 import { mysqlRemindersMigration } from './017-reminders.js';
 import { mysqlQueryMigration } from './015-queries.js';
@@ -47,4 +49,4 @@ export const mysqlMigrations: readonly Migration[] = [
   mysqlJobsMigration,
   mysqlSyncResolutionsMigration,
   mysqlQueryMigration,
-mysqlMaintenanceMigration,mysqlRemindersMigration];
+mysqlMaintenanceMigration,mysqlRemindersMigration,mysqlCreditMigration,mysqlInitialPasswordMigration];

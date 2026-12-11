@@ -1,3 +1,4 @@
+import { CreditEvent, CreditPaymentEvent } from './credit.js';
 import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 import { UuidSchema as uuid, CentsSchema as cents, UtcInstantSchema as instant } from './common.js';
@@ -17,6 +18,8 @@ const rawSettings=Type.Object({...StoreSettings.properties,store_id:uuid},closed
 const proposal=Type.Object({entity_type:Type.Union([Type.Literal('products'),Type.Literal('categories'),Type.Literal('customers'),Type.Literal('settings')]),entity_id:uuid,base_version:Type.Integer({minimum:0}),proposal:Type.Union([rawProduct,rawCategory,rawCustomer,rawSettings])},closed);
 const balance=Type.Object({store_id:uuid,product_id:uuid,quantity_milli:Type.Integer({minimum:-Number.MAX_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER}),version:Type.Integer({minimum:0})},closed);
 const schemas={
+  'credit.recorded.v1':CreditEvent,
+  'credit.recorded.v2':CreditPaymentEvent,
   'cash.opened':Type.Object({schema_version:Type.Literal(1),session:rawSession,movement:rawCash},closed),
   'cash.movement_recorded':Type.Object({schema_version:Type.Literal(1),movement:rawCash},closed),
   'sale.completed':SaleCompletedEvent,'sale.reversed':SaleReversedEvent,'cash.closed':CashClosedEvent,
@@ -25,6 +28,7 @@ const schemas={
   'stock.projection.rebuilt.v1':Type.Object({previous:balance,balance},closed),
   'product.created.v1':Type.Object({product:rawProduct},closed),
   'product.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),product:rawProduct},closed),
+  'category.created.v1':Type.Object({category:rawCategory},closed),
   'category.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),category:rawCategory},closed),
   'customer.created.v1':Type.Object({customer:rawCustomer},closed),
   'customer.updated.v1':Type.Object({base_version:Type.Integer({minimum:1}),customer:rawCustomer},closed),

@@ -1,3 +1,4 @@
+import { CreditService } from '../../../packages/application/src/credit-service.js';
 import { BackupStatusService } from '../../../packages/application/src/backup-status.js';
 import { mysqlMaintenance } from '../../../packages/infrastructure/mysql/src/maintenance.js';
 import { createCompatibilityPolicy } from '../../../packages/domain/src/compatibility.js';
@@ -12,6 +13,7 @@ import { assertRestrictedSql } from '../../../packages/infrastructure/mysql/src/
 import { AuthService } from '../../../packages/application/src/auth-service.js';
 import { MysqlStore } from '../../../packages/infrastructure/mysql/src/store.js';
 import { authUnitOfWork } from '../../../packages/infrastructure/mysql/src/auth-repository.js';
+import { bootstrapStore, loadStoreBootstrap } from '../../../packages/infrastructure/mysql/src/store-bootstrap.js';
 import { loadAuthConfig } from '../../../packages/infrastructure/runtime/src/auth-config.js';
 import { createAuthCrypto } from '../../../packages/infrastructure/security/src/crypto.js';
 import { systemClock } from '../../../packages/infrastructure/runtime/src/system.js';
@@ -41,13 +43,23 @@ try {
   // desta homologação; true valida os grants no boot. Nunca altera grants.
   if(process.env.AUTH_ENABLED!==undefined && !['true','false'].includes(process.env.AUTH_ENABLED))throw new ConfigurationError('AUTH_ENABLED');
   if(process.env.REQUIRE_RESTRICTED_SQL!==undefined && !['true','false'].includes(process.env.REQUIRE_RESTRICTED_SQL))throw new ConfigurationError('REQUIRE_RESTRICTED_SQL');
+  if(process.env.MYSQL_AUTO_MIGRATE!==undefined && !['true','false'].includes(process.env.MYSQL_AUTO_MIGRATE))throw new ConfigurationError('MYSQL_AUTO_MIGRATE');
+  if(process.env.REQUIRE_RESTRICTED_SQL==='true'&&process.env.MYSQL_AUTO_MIGRATE==='true')throw new ConfigurationError('MYSQL_AUTO_MIGRATE');
   if(process.env.REQUIRE_RESTRICTED_SQL==='true'&&process.env.AUTH_ENABLED!=='true')throw new ConfigurationError('AUTH_ENABLED');
   if (process.env.AUTH_ENABLED === 'true') {
     const settings = loadAuthConfig(process.env);
+    const bootstrap = loadStoreBootstrap(process.env);
     if(process.env.REQUIRE_RESTRICTED_SQL==='true')await assertRestrictedSql(settings.mysql);
     const remoteWritesEnabled=true;
     authStore = await MysqlStore.connect(settings.mysql, { store_id: settings.storeId });
-    try { await authStore.assertReady(); await authUnitOfWork(authStore).run(async () => {}); }
+    try {
+      if(bootstrap)await bootstrapStore(authStore,settings.mysql,bootstrap,createAuthCrypto(settings.privateKey,settings.fingerprintKey));
+      const autoMigrate=process.env.MYSQL_AUTO_MIGRATE!=='false'&&process.env.REQUIRE_RESTRICTED_SQL!=='true';
+      logger.info({event:'database_prepare',automatic_migration:autoMigrate},'Conferindo o banco MySQL da loja.');
+      const database=await authStore.prepareExisting(autoMigrate);
+      logger.info({event:'database_ready',schema_version:database.schema_version},'Banco MySQL pronto.');
+      await authUnitOfWork(authStore).run(async () => {});
+    }
     catch (error) { await authStore.close(); throw error; }
     auth = { service: new AuthService({ unitOfWork: authUnitOfWork(authStore), storeId: settings.storeId,
       crypto: createAuthCrypto(settings.privateKey, settings.fingerprintKey), clock: systemClock, ids: uuidGenerator }),
@@ -55,7 +67,7 @@ try {
     auth.backups=new BackupStatusService(settings.storeId,mysqlMaintenance(authStore).lastBackup,()=>systemClock.now().toISOString());
     const business={unitOfWork:mysqlBusinessUnitOfWork(authStore),storeId:settings.storeId,deviceId:uuidGenerator.generate(),local:false,
       clock:systemClock,ids:uuidGenerator,hash:businessHash,remoteWritesEnabled};
-    auth.business={catalog:new CatalogService(business),stock:new StockService(business),cash:new CashService(business)};
+    auth.business={credit:new CreditService(business),catalog:new CatalogService(business),stock:new StockService(business),cash:new CashService(business)};
     const syncCrypto=createAuthCrypto(settings.privateKey,settings.fingerprintKey);
     auth.reads=new ReadService({unitOfWork:mysqlReadUnitOfWork(authStore),storeId:settings.storeId,local:false,clock:systemClock,digest:syncCrypto.digest});
     const syncService=new SyncService({unitOfWork:mysqlSyncUnitOfWork(authStore),storeId:settings.storeId,clock:systemClock,ids:uuidGenerator,digest:syncCrypto.digest,hashEnvelope:syncEnvelopeHash,hashValue:syncHashValue,validatePayload:validateSyncPayload,verifyOriginSignature:(signature)=>syncCrypto.verifyGrant(signature,syncCrypto.publicKey()),publication:atomicSyncPublication,writesEnabled:true});

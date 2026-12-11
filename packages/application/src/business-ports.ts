@@ -1,3 +1,4 @@
+import type { CreditRepository } from './credit-ports.js';
 import type { AuthorizedContext } from '../../domain/src/authorization.js';
 import type { StockPolicy, Unit } from '../../domain/src/catalog-stock.js';
 import type { PersistenceRepositories } from './persistence.js';
@@ -17,13 +18,14 @@ export interface StoreSettings {id:string;store_id:string;version:number;stock_p
 export interface TerminalSettings {store_id:string;device_id:string;version:number;automatic_printing:false;session_hours?:number}
 export type EntityKind='categories'|'products'|'customers';
 export type Entity=Category|Product|Customer;
-export interface PageQuery {q?:string;code_q?:string;after?:string;limit:number;active?:boolean}
+export type CatalogSort = 'name_asc'|'name_desc'|'price_asc'|'price_desc';
+export interface PageQuery {q?:string;code_q?:string;after?:string;limit:number;active?:boolean;sort?:CatalogSort;category_id?:string|null}
 export interface Proposal {intention_id:string;store_id:string;entity_type:EntityKind|'settings';entity_id:string;base_version:number;status:'pending'|'conflict';base_json:string;proposal_json:string;actor_id:string}
 export interface Intention {intention_id:string;store_id:string;actor_id:string;command_hash:string;result_json:string}
 export interface StockBalance {store_id:string;product_id:string;quantity_milli:number;version:number}
 export interface StockMovement {id:string;store_id:string;product_id:string;device_id:string;operator_id:string;kind:'entry'|'opening'|'adjustment'|'sale'|'reversal';origin_id:string;item_id:string;delta_milli:number;before_milli:number;after_milli:number;unit:Unit;unit_cost_cents:number|null;reason:string;occurred_at:string;authorization_context:string}
 export interface MovementQuery {product_id?:string;from?:string;to?:string;after_at?:string;after_id?:string;limit:number}
-export interface BusinessRepository extends CashRepository, SalesRepository, ReversalRepository {
+export interface BusinessRepository extends CashRepository, SalesRepository, ReversalRepository, CreditRepository {
   lockScope():Promise<void>;
   category(id:string):Promise<Category|undefined>;saveCategory(value:Category):Promise<void>;
   product(id:string):Promise<Product|undefined>;saveProduct(value:Product):Promise<void>;codeOwner(key:string):Promise<string|undefined>;barcodeOwner(barcode:string):Promise<string|undefined>;

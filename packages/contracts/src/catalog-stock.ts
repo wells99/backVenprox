@@ -1,3 +1,4 @@
+import { creditCommands,CreditHistory,CreditResult } from './credit.js';
 import { Type, type Static, type TSchema } from 'typebox';
 import { BarcodeSchema, CentsSchema, DecimalCursorSchema, MetaSchema, QuantityMilliSchema, RequestIdSchema, UtcInstantSchema, UuidSchema, successSchema } from './common.js';
 import { cashCommands, CashResult, CashAdjustmentResult, CashPage, CashMovements } from './cash.js';
@@ -5,16 +6,16 @@ import { salesCommands, DraftResult, CompletionResult } from './sales.js';
 import { reversalCommands, ReversalResult, ClosureResult, ClosurePreview } from './reversals.js';
 import { reminderCommands, ReminderRule, ReminderOccurrence } from './reminders.js';
 const closed={additionalProperties:false};
-const Name=Type.String({minLength:1,maxLength:1024,description:'NFC/trim, até 120 caracteres normalizados.'});
+const Name=Type.String({minLength:1,maxLength:100,description:'Nome com até 100 caracteres.'});
 const Version=Type.Integer({minimum:1,maximum:2147483646});
 const NullableId=Type.Union([UuidSchema,Type.Null()]);
 const Cost=Type.Union([CentsSchema,Type.Null()]);
 const Unit=Type.Union(['unit','kg','g','liter','milliliter','box','pack'].map((value)=>Type.Literal(value)));
 const Policy=Type.Union([Type.Literal('permissive'),Type.Literal('require_stock')]);
 const categoryFields={name:Name,active:Type.Optional(Type.Boolean())};
-const productFields={name:Name,internal_code:Type.String({minLength:1,maxLength:512}),unit:Unit,price_cents:CentsSchema,
-  cost_cents:Type.Optional(Cost),category_id:Type.Optional(NullableId),barcodes:Type.Optional(Type.Array(BarcodeSchema,{maxItems:10,uniqueItems:true})),active:Type.Optional(Type.Boolean())};
-const customerFields={name:Name,phone:Type.Optional(Type.Union([Type.String({minLength:1,maxLength:160}),Type.Null()])),email:Type.Optional(Type.Union([Type.String({minLength:1,maxLength:512}),Type.Null()])),active:Type.Optional(Type.Boolean())};
+const productFields={name:Name,internal_code:Type.String({minLength:1,maxLength:64}),unit:Unit,price_cents:CentsSchema,
+  cost_cents:Type.Optional(Cost),category_id:Type.Optional(NullableId),barcodes:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:53,pattern:'^[0-9]+$'}),{maxItems:10,uniqueItems:true})),active:Type.Optional(Type.Boolean())};
+const customerFields={name:Name,phone:Type.Optional(Type.Union([Type.String({minLength:1,maxLength:15}),Type.Null()])),email:Type.Optional(Type.Union([Type.String({minLength:1,maxLength:254}),Type.Null()])),active:Type.Optional(Type.Boolean())};
 export const CategoryInput=Type.Object(categoryFields,closed);
 export const ProductInput=Type.Object(productFields,closed);
 export const CustomerInput=Type.Object(customerFields,closed);
@@ -37,9 +38,10 @@ export const Settings=Type.Object({store:StoreSettings,terminal:Type.Optional(Te
 export const Entity=Type.Union([Product,Category,Customer]);
 const EntityKind=Type.Union([Type.Literal('categories'),Type.Literal('products'),Type.Literal('customers')]);
 export const Proposal=Type.Object({intention_id:UuidSchema,entity_type:Type.Union([EntityKind,Type.Literal('settings')]),entity_id:UuidSchema,base_version:Type.Integer({minimum:0}),status:Type.Union([Type.Literal('pending'),Type.Literal('conflict')]),base:Type.Union([Entity,StoreSettings,Type.Null()]),proposal:Type.Union([Entity,StoreSettings])},closed);
-export const ListQuery=Type.Object({q:Type.Optional(Type.String({maxLength:120})),after:Type.Optional(DecimalCursorSchema),limit:Type.Optional(Type.String({pattern:'^([1-9][0-9]?|100)$'})),active:Type.Optional(Type.Union([Type.Literal('true'),Type.Literal('false')]))},closed);
+const CatalogSort=Type.Optional(Type.Union(['name_asc','name_desc','price_asc','price_desc'].map(value=>Type.Literal(value))));
+export const ListQuery=Type.Object({sort:CatalogSort,category_id:Type.Optional(Type.Union([UuidSchema,Type.Literal('none')])),q:Type.Optional(Type.String({maxLength:120})),after:Type.Optional(DecimalCursorSchema),limit:Type.Optional(Type.String({pattern:'^([1-9][0-9]?|100)$'})),active:Type.Optional(Type.Union([Type.Literal('true'),Type.Literal('false')]))},closed);
 export const BalanceQuery=Type.Object({...ListQuery.properties,product_id:Type.Optional(UuidSchema)},closed);
-const NativeListQuery=Type.Object({q:Type.Optional(Type.String({maxLength:120})),after:Type.Optional(DecimalCursorSchema),limit:Type.Optional(Type.Integer({minimum:1,maximum:100})),active:Type.Optional(Type.Boolean())},closed);
+const NativeListQuery=Type.Object({sort:CatalogSort,category_id:Type.Optional(Type.Union([UuidSchema,Type.Literal('none')])),q:Type.Optional(Type.String({maxLength:120})),after:Type.Optional(DecimalCursorSchema),limit:Type.Optional(Type.Integer({minimum:1,maximum:100})),active:Type.Optional(Type.Boolean())},closed);
 const NativeBalanceQuery=Type.Object({...NativeListQuery.properties,product_id:Type.Optional(UuidSchema)},closed);
 export const MovementQuery=Type.Object({product_id:Type.Optional(UuidSchema),from:Type.Optional(UtcInstantSchema),to:Type.Optional(UtcInstantSchema),after:Type.Optional(DecimalCursorSchema),limit:ListQuery.properties.limit},closed);
 const NativeMovementQuery=Type.Object({...MovementQuery.properties,limit:NativeListQuery.properties.limit},closed);
@@ -58,6 +60,7 @@ export const SettingsResponse=successSchema(Settings),BalancesResponse=successSc
 const command=<T extends string,F extends Record<string,TSchema>>(type:T,fields:F)=>Type.Object({type:Type.Literal(type),request_id:RequestIdSchema,...fields},closed);
 const intention={intention_id:UuidSchema};
 export const businessIpcCommands=Type.Union([
+  creditCommands,
   cashCommands,
   salesCommands,
   reversalCommands,
@@ -67,6 +70,7 @@ export const businessIpcCommands=Type.Union([
   command('catalog.getPending',{entity_type:Type.Optional(Type.Union([EntityKind,Type.Literal('settings')]))}),
   command('products.proposeCreate',{...intention,input:ProductInput}),
   command('products.proposeUpdate',{...intention,id:UuidSchema,input:ProductUpdate}),
+  command('categories.proposeCreate',{...intention,input:CategoryInput}),
   command('categories.proposeUpdate',{...intention,id:UuidSchema,input:CategoryUpdate}),
   command('customers.createMinimal',{...intention,id:UuidSchema,input:CustomerInput}),
   command('customers.proposeUpdate',{...intention,id:UuidSchema,input:CustomerUpdate}),
@@ -91,6 +95,7 @@ export type CatalogListQuery=Static<typeof NativeListQuery>;
 export type StockMovementQuery=Static<typeof NativeMovementQuery>;
 const IpcSettings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings)},closed);
 export const BusinessIpcResponse=Type.Object({type:Type.Literal('business.result'),data:Type.Union([
+  Type.Object(Object.fromEntries(Object.entries(CreditHistory.properties).filter(([key])=>!['scope','as_of','next_cursor'].includes(key))),closed),CreditResult,
   Entity,StoreSettings,CashResult,CashAdjustmentResult,CashPage,CashMovements,
   DraftResult,CompletionResult,
   ReversalResult,ClosureResult,ClosurePreview,

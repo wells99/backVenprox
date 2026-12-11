@@ -6,6 +6,9 @@ import type { Category, Customer, Product, StockMovement, StockBalance, BillRemi
 import { priceSale, lineSubtotal, validPayments } from '../../domain/src/sales.js';
 import { cashDifference, refundTotal } from '../../domain/src/reversals.js';
 import { businessDate } from '../../domain/src/cash.js';
+import type { CreditPaymentSale, CreditPaymentReversal } from './credit-sale.js';
+import type { CreditEntry } from './credit-ports.js';
+import { creditAfter } from '../../domain/src/credit.js';
 import { catalogText, catalogSearchKey, sumQuantity, validQuantity, units, validMoney } from '../../domain/src/catalog-stock.js';
 
 function invalid(code='INVALID_HISTORICAL_FACT'):never {throw new SyncRejection('quarantined',code);}
@@ -18,10 +21,11 @@ export class SyncHandlers {
   private context(e:SyncEnvelope,raw:string){let value:unknown;try{value=JSON.parse(raw);}catch{invalid('INVALID_AUTHORIZATION_SNAPSHOT');}if(!this.equal(value,e.origin_authorization.context))invalid('AUTHORIZATION_SNAPSHOT_MISMATCH');}
   private scope(e:SyncEnvelope,value:{store_id:string;device_id?:string;operator_id?:string}){if(value.store_id!==e.store_id||value.device_id!==undefined&&value.device_id!==e.device_id||value.operator_id!==undefined&&value.operator_id!==e.origin_authorization.context.user_id)invalid('HISTORICAL_SCOPE_MISMATCH');}
   private time(e:SyncEnvelope,at:string){if(!Number.isFinite(Date.parse(at))||Date.parse(at)<Date.parse(e.origin_authorization.context.authorized_at)||Date.parse(at)>Date.parse(e.occurred_at_device))invalid('HISTORICAL_TIME_MISMATCH');}
-  private customerSnapshot(customer:Customer){if(catalogText(customer.name)!==customer.name||customer.search_key!==catalogSearchKey(customer.name)||customer.phone!==null&&catalogText(customer.phone,40)!==customer.phone||customer.email!==null&&(catalogText(customer.email,254)!==customer.email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)))invalid('INVALID_HISTORICAL_CUSTOMER');}
+  // Pending facts from older terminals retain their original limits; new writes use the current contracts.
+  private customerSnapshot(customer:Customer){if(catalogText(customer.name,120)!==customer.name||customer.search_key!==catalogSearchKey(customer.name)||customer.phone!==null&&catalogText(customer.phone,40)!==customer.phone||customer.email!==null&&(catalogText(customer.email,254)!==customer.email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)))invalid('INVALID_HISTORICAL_CUSTOMER');}
   private async productSnapshot(tx:SyncTransaction,e:SyncEnvelope,product:Product,previous?:Product){
     this.scope(e,product);
-    if(catalogText(product.name)!==product.name||product.search_key!==catalogSearchKey(product.name)||catalogText(product.internal_code,64)!==product.internal_code||product.code_key!==product.internal_code.toUpperCase()||!units.includes(product.unit)||!validMoney(product.price_cents)||product.cost_cents!==null&&!validMoney(product.cost_cents)||typeof product.active!=='boolean'||!Number.isSafeInteger(product.version)||product.version<1||!Array.isArray(product.barcodes)||product.barcodes.length>10||new Set(product.barcodes).size!==product.barcodes.length||product.barcodes.some(value=>typeof value!=='string'||!/^[0-9]{1,64}$/.test(value)))invalid('INVALID_HISTORICAL_PRODUCT');
+    if(catalogText(product.name,120)!==product.name||product.search_key!==catalogSearchKey(product.name)||catalogText(product.internal_code,64)!==product.internal_code||product.code_key!==product.internal_code.toUpperCase()||!units.includes(product.unit)||!validMoney(product.price_cents)||product.cost_cents!==null&&!validMoney(product.cost_cents)||typeof product.active!=='boolean'||!Number.isSafeInteger(product.version)||product.version<1||!Array.isArray(product.barcodes)||product.barcodes.length>10||new Set(product.barcodes).size!==product.barcodes.length||product.barcodes.some(value=>typeof value!=='string'||!/^[0-9]{1,64}$/.test(value)))invalid('INVALID_HISTORICAL_PRODUCT');
     if(product.cost_cents!==null&&!e.origin_authorization.context.permissions.includes('costs.read'))invalid('ORIGIN_PERMISSION_MISSING');
     const owner=await tx.business.codeOwner(product.code_key);if(owner&&owner!==product.id)throw new SyncRejection('conflict','PRODUCT_CODE_IN_USE');
     for(const barcode of product.barcodes){const barcodeOwner=await tx.business.barcodeOwner(barcode);if(barcodeOwner&&barcodeOwner!==product.id)throw new SyncRejection('conflict','BARCODE_IN_USE');}
@@ -41,6 +45,35 @@ export class SyncHandlers {
   private async touchSession(tx:SyncTransaction,e:SyncEnvelope,id:string){await tx.business.cashTotals(id);await tx.business.bumpCashSession(id);await tx.sync.setReceivedSessionFrontier(id,e.device_seq);}
   async apply(tx:SyncTransaction,e:SyncEnvelope,deviceCode:string):Promise<NonNullable<SyncReceipt['result']>>{
     const result=(id:string|null,reconciliation:'not_applicable'|'reconciled'='not_applicable')=>({entity_id:id,received_at:this.deps.clock.now().toISOString(),reconciliation});
+    if(e.type==='credit.recorded.v1'||e.type==='credit.recorded.v2'){
+      const {entry,movement,sale,reversal}=e.payload as {entry:CreditEntry;movement:CashMovement|null;sale?:CreditPaymentSale;reversal?:CreditPaymentReversal};this.scope(e,entry);this.time(e,entry.occurred_at);
+      if(entry.id!==e.operation_id||catalogText(entry.reason,300,true)!==entry.reason||catalogText(entry.customer_name,120)!==entry.customer_name||entry.before_cents+entry.delta_cents!==entry.after_cents||Math.abs(entry.delta_cents)!==entry.amount_cents)invalid('INVALID_CREDIT_EVENT');
+      if(!await tx.business.customer(entry.customer_id))missing('CREDIT_CUSTOMER_MISSING');
+      if(await tx.business.creditEntry(entry.id))throw new SyncRejection('conflict','CREDIT_ID_CONFLICT');
+      const original=entry.reverses_id?await tx.business.creditEntry(entry.reverses_id):undefined;
+      if(entry.kind==='reversal'){
+        if(!original)missing('CREDIT_ORIGINAL_MISSING');
+        if(original.customer_id!==entry.customer_id||original.kind==='reversal'||await tx.business.creditReversal(original.id)||entry.delta_cents!==-original.delta_cents||entry.method!==original.method||Boolean(entry.session_id)!==Boolean(original.session_id))throw new SyncRejection('conflict','CREDIT_REVERSAL_CONFLICT');
+      }else if(entry.reverses_id!==null||entry.delta_cents!==(entry.kind==='increase'?entry.amount_cents:-entry.amount_cents)||entry.kind!=='receipt'&&!(e.type==='credit.recorded.v2'&&entry.kind==='decrease')&&(entry.session_id!==null||entry.method!==null)||entry.kind==='receipt'&&!entry.method)invalid('INVALID_CREDIT_EVENT');
+      if(creditAfter((await tx.business.creditBalance(entry.customer_id)).balance_cents,entry.delta_cents)===undefined)throw new SyncRejection('conflict','CREDIT_BALANCE_CONFLICT');
+      if(e.type==='credit.recorded.v2'){
+        if(!entry.session_id||!entry.method||!entry.cash_movement_id||movement!==null||Boolean(sale)===Boolean(reversal))invalid('CREDIT_SALE_MISMATCH');
+        if(sale){
+          const s=sale.sale,payment=sale.payments[0],item=sale.items[0];
+          if(!['receipt','decrease'].includes(entry.kind)||s.id!==entry.id||s.customer_id!==entry.customer_id||s.customer_name!==entry.customer_name||s.note!==entry.reason||s.session_id!==entry.session_id||s.total_cents!==entry.amount_cents||s.local_commit_at!==entry.occurred_at||s.discount_cents!==0||s.change_cents!==0||s.stock_policy!=='permissive'||sale.items.length!==1||sale.payments.length!==1||!item||item.product_id!==null||item.id!==entry.id||item.description!==('Pagamento - '+entry.customer_name).slice(0,120)||item.quantity_milli!==1000||!payment||payment.id!==entry.id||payment.method!==entry.method||sale.cash_movement_ids.length!==1||sale.cash_movement_ids[0]?.id!==entry.cash_movement_id)invalid('CREDIT_SALE_MISMATCH');
+          await this.sale(tx,{...e,type:'sale.completed',payload:sale},deviceCode);
+        }else{
+          const r=reversal!,linked=original?await tx.business.sale(original.id):undefined;
+          if(entry.kind!=='reversal'||!linked||r.reversal.id!==entry.id||r.reversal.sale_id!==original!.id||r.reversal.session_id!==entry.session_id||r.reversal.reason!==entry.reason||r.reversal.total_cents!==entry.amount_cents||r.reversal.occurred_at!==entry.occurred_at||r.payments.length!==1||r.payments[0]?.id!==entry.id||r.payments[0]?.method!==entry.method||r.cash_movement_ids.length!==1||r.cash_movement_ids[0]?.id!==entry.cash_movement_id)invalid('CREDIT_SALE_MISMATCH');
+          await this.reverse(tx,{...e,type:'sale.reversed',payload:r},true);
+        }
+      }else if(entry.session_id){
+        if(original&&await tx.business.sale(original.id))invalid('CREDIT_SALE_REVERSAL_REQUIRED');
+        if(!movement||movement.id!==entry.cash_movement_id||movement.operation_id!==entry.id||movement.origin_id!==entry.id||movement.component_id!==entry.id||movement.session_id!==entry.session_id||movement.method!==entry.method||movement.kind!==(entry.kind==='reversal'?'credit_reversal':'credit_receipt')||movement.amount_cents!==(entry.kind==='reversal'?-entry.amount_cents:entry.amount_cents)||movement.reason!==entry.reason||movement.occurred_at!==entry.occurred_at)invalid('CREDIT_CASH_MISMATCH');
+        await this.cash(tx,e,movement);await this.touchSession(tx,e,entry.session_id);
+      }else if(movement!==null||entry.cash_movement_id!==null)invalid('CREDIT_CASH_MISMATCH');
+      await tx.business.insertCreditEntry(entry);return result(entry.id);
+    }
     if(e.type==='cash.opened'){
       const p=e.payload as {session:CashSession;movement:CashMovement},s=p.session,m=p.movement;this.scope(e,s);this.scope(e,m);this.time(e,s.opened_at);
       if(s.status!=='open'||s.version!==1||businessDate(s.opened_at,s.time_zone)!==s.business_date||m.session_id!==s.id||m.kind!=='opening'||m.method!=='cash'||m.origin_id!==s.id||m.component_id!==s.id||m.amount_cents!==s.opening_cents)invalid();
@@ -74,9 +107,15 @@ export class SyncHandlers {
       await this.productSnapshot(tx,e,product,base);if(base.unit!==product.unit&&(await tx.business.balance(product.id)).version>0)throw new SyncRejection('conflict','UNIT_HAS_MOVEMENTS');
       await tx.business.saveProduct(product);return result(product.id);
     }
+    if(e.type==='category.created.v1'){
+      const {category}=e.payload as {category:Category};this.scope(e,category);
+      if(category.version!==1||catalogText(category.name,100)!==category.name||category.search_key!==catalogSearchKey(category.name)||typeof category.active!=='boolean')invalid('INVALID_HISTORICAL_CATEGORY');
+      if(await tx.business.category(category.id))throw new SyncRejection('conflict','ENTITY_ID_CONFLICT');
+      await tx.business.saveCategory(category);return result(category.id);
+    }
     if(e.type==='category.updated.v1'){
       const {base_version,category}=e.payload as {base_version:number;category:Category};this.scope(e,category);const base=await tx.business.category(category.id);if(!base)missing('CATEGORY_REFERENCE_MISSING');
-      if(base.version!==base_version)throw new SyncRejection('conflict','VERSION_CONFLICT');if(category.version!==base_version+1||catalogText(category.name)!==category.name||category.search_key!==catalogSearchKey(category.name)||typeof category.active!=='boolean')invalid('INVALID_HISTORICAL_CATEGORY');
+      if(base.version!==base_version)throw new SyncRejection('conflict','VERSION_CONFLICT');if(category.version!==base_version+1||catalogText(category.name,120)!==category.name||category.search_key!==catalogSearchKey(category.name)||typeof category.active!=='boolean')invalid('INVALID_HISTORICAL_CATEGORY');
       await tx.business.saveCategory(category);return result(category.id);
     }
     if(e.type==='customer.created.v1'){
@@ -123,7 +162,7 @@ export class SyncHandlers {
   private reminderSnapshot(e:SyncEnvelope,rule:BillReminder,occurrence:ReminderOccurrence){this.reminderRuleSnapshot(e,rule);this.reminderOccurrenceSnapshot(e,occurrence);if(occurrence.rule_id!==rule.id||occurrence.time_zone!==rule.time_zone)invalid('INVALID_HISTORICAL_REMINDER');}
   private async sale(tx:SyncTransaction,e:SyncEnvelope,deviceCode:string){
     const p=e.payload as SaleAggregate&Effects,s=p.sale;this.scope(e,s);this.context(e,s.authorization_context);this.time(e,s.local_commit_at);
-    if(s.customer_name!==null&&catalogText(s.customer_name)!==s.customer_name||s.note!==null&&catalogText(s.note,2000,true)!==s.note)invalid('INVALID_HISTORICAL_TEXT');
+    if(s.customer_name!==null&&catalogText(s.customer_name,120)!==s.customer_name||s.note!==null&&catalogText(s.note,2000,true)!==s.note)invalid('INVALID_HISTORICAL_TEXT');
     if(s.device_code!==deviceCode||s.device_seq!==e.device_seq||s.number!==`${deviceCode}-${e.device_seq.padStart(6,'0')}`||s.completion_intention_id!==e.operation_id||p.dependencies.cash_session_id!==s.session_id)invalid();
     const session=await this.session(tx,e,s.session_id);if(session.business_date!==s.business_date||session.time_zone!==s.time_zone)invalid('SALE_SESSION_SNAPSHOT_MISMATCH');
     if(s.customer_id&&!await tx.business.customer(s.customer_id))missing('CUSTOMER_REFERENCE_MISSING');
@@ -132,7 +171,7 @@ export class SyncHandlers {
     if(s.discount_cents>0&&!e.origin_authorization.context.permissions.includes('sales.discount'))invalid('ORIGIN_PERMISSION_MISSING');
     const catalog=p.items.filter((i)=>i.product_id!==null);if(p.stock_movement_ids.length!==catalog.length||new Set(p.stock_movement_ids.map((m)=>m.item_id)).size!==catalog.length||p.cash_movement_ids.length!==p.payments.length||new Set(p.cash_movement_ids.map((m)=>m.payment_id)).size!==p.payments.length)invalid('EFFECT_ID_MISMATCH');
     for(const [index,item] of p.items.entries()){
-      this.scope(e,item);const final=prices.lines[index]!;if(catalogText(item.description)!==item.description||item.sale_id!==s.id||item.quantity_milli%1000!==0||item.subtotal_cents!==final.subtotal_cents||item.sale_discount_cents!==final.sale_discount_cents||item.total_cents!==final.total_cents||item.cost_total_cents!==(item.unit_cost_cents===null?null:lineSubtotal(item.unit_cost_cents,item.quantity_milli)))invalid('HISTORICAL_ITEM_MISMATCH');
+      this.scope(e,item);const final=prices.lines[index]!;if(catalogText(item.description,120)!==item.description||item.sale_id!==s.id||item.quantity_milli%1000!==0||item.subtotal_cents!==final.subtotal_cents||item.sale_discount_cents!==final.sale_discount_cents||item.total_cents!==final.total_cents||item.cost_total_cents!==(item.unit_cost_cents===null?null:lineSubtotal(item.unit_cost_cents,item.quantity_milli)))invalid('HISTORICAL_ITEM_MISMATCH');
       if(item.product_id===null){if(item.line_type!=='manual'||item.product_version!==null||item.unit_cost_cents!==null||item.unit!=='unit'||s.stock_policy==='require_stock')invalid('HISTORICAL_MANUAL_ITEM_INVALID');}
       else if(item.line_type!=='catalog'||item.product_version===null||!p.stock_movement_ids.some((m)=>m.item_id===item.id))invalid('HISTORICAL_PRODUCT_ITEM_INVALID');
       if(item.product_id&&!await tx.business.product(item.product_id))missing('PRODUCT_REFERENCE_MISSING');
@@ -144,9 +183,10 @@ export class SyncHandlers {
     for(const pay of p.payments){const id=p.cash_movement_ids.find((m)=>m.payment_id===pay.id)!.id;await this.cash(tx,e,{id,store_id:e.store_id,session_id:s.session_id,device_id:e.device_id,operator_id:s.operator_id,operation_id:e.operation_id,origin_id:s.id,component_id:pay.id,kind:'sale',method:pay.method,amount_cents:pay.applied_cents,reason:'Venda',occurred_at:e.occurred_at_device});}
     await this.touchSession(tx,e,s.session_id);return {entity_id:s.id,received_at:this.deps.clock.now().toISOString(),reconciliation:'not_applicable' as const};
   }
-  private async reverse(tx:SyncTransaction,e:SyncEnvelope){
+  private async reverse(tx:SyncTransaction,e:SyncEnvelope,creditPayment=false){
     const p=e.payload as ReversalAggregate&{cash_movement_ids:Effects['cash_movement_ids'];dependencies:{sale_id:string;cash_session_id:string}},r=p.reversal;this.scope(e,r);this.context(e,r.authorization_context);this.time(e,r.occurred_at);
     if(r.intention_id!==e.operation_id||p.dependencies.sale_id!==r.sale_id||p.dependencies.cash_session_id!==r.session_id||catalogText(r.reason,500,true)!==r.reason)invalid();
+    if(!creditPayment&&await tx.business.creditEntry(r.sale_id))invalid('CREDIT_PAYMENT_REVERSAL_REQUIRED');
     const original=await tx.business.sale(r.sale_id);if(!original)missing('ORIGINAL_SALE_MISSING');await this.session(tx,e,r.session_id);if(await tx.business.reversalForSale(r.sale_id))throw new SyncRejection('conflict','ALREADY_REVERSED');
     if(r.total_cents!==original.sale.total_cents||refundTotal(p.payments)!==BigInt(r.total_cents)||p.items.length!==original.items.length||new Set(p.items.map((i)=>i.sale_item_id)).size!==original.items.length||p.cash_movement_ids.length!==p.payments.length||new Set(p.cash_movement_ids.map((m)=>m.payment_id)).size!==p.payments.length)invalid('HISTORICAL_REFUND_MISMATCH');
     await this.fresh(tx,'sale_reversals',r.id);await tx.business.insertReversal(r);

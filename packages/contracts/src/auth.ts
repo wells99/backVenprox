@@ -4,7 +4,7 @@ const closed = { additionalProperties: false };
 export const PasswordSchema = Type.String({ minLength: 12, maxLength: 128, writeOnly: true, description: 'Senha preservada integralmente; sem trim ou normalização.' });
 const Login = Type.String({ minLength: 1, maxLength: 120 });
 const Name = Type.String({ minLength: 1, maxLength: 120 });
-const InputName = Type.String({ minLength: 1, maxLength: 1024, description: 'Até 120 caracteres após NFC/trim; limite bruto protege a entrada.' });
+const InputName = Type.String({ minLength: 1, maxLength: 100, description: 'Nome com até 100 caracteres.' });
 const Token = Type.String({ minLength: 32, maxLength: 256 });
 const Role = Type.Union([Type.Literal('admin'),Type.Literal('operator')]);
 const Empty = Type.Object({}, closed);
@@ -16,6 +16,8 @@ export const ContextSchema = Type.Object({ store_id: UuidSchema, user_id: UuidSc
 const Device = Type.Object({ id: UuidSchema, code: Type.String(), active: Type.Boolean(), version: Type.Integer() }, closed);
 export const ActivateBody = Type.Object({ installation_token: Token, store_name: InputName, login: InputName, name: InputName, password: PasswordSchema }, closed);
 export const LoginBody = Type.Object({ login: InputName, password: Type.String({ minLength: 1, maxLength: 128, writeOnly: true }), device_id: Type.Optional(UuidSchema), session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24})) }, closed);
+export const ActivateCodeBody = Type.Object({installation_token:Token},closed);
+export const InitialPasswordBody = Type.Object({login:InputName,password:Type.String({minLength:1,maxLength:128,writeOnly:true}),new_password:PasswordSchema},closed);
 export const CreateUserBody = Type.Object({ operation_id: UuidSchema, login: InputName, name: InputName, password: PasswordSchema, role: Role }, closed);
 export const UpdateUserBody = Type.Object({ operation_id: UuidSchema, expected_version: Type.Integer({ minimum: 1 }),
   name: Type.Optional(InputName), role: Type.Optional(Role), active: Type.Optional(Type.Boolean()), password: Type.Optional(PasswordSchema) }, closed);
@@ -34,6 +36,7 @@ export const DeviceChangeResponse = successSchema(Type.Object({ id: UuidSchema, 
 export const OfflineGrantResponse = successSchema(Type.Object({ authorization: Type.String({ maxLength: 16384 }), expires_at: Type.String() }, closed));
 export const OkResponse = successSchema(Type.Object({ ok: Type.Literal(true) }, closed));
 export const authIpcCommands = Type.Union([
+  Type.Object({type:Type.Literal('auth.changeInitialPassword'),request_id:RequestIdSchema,login:InputName,password:Type.String({minLength:1,maxLength:128}),new_password:PasswordSchema},closed),
   Type.Object({ type: Type.Literal('auth.loginOnline'), request_id: RequestIdSchema, login: InputName, password: Type.String({ minLength: 1, maxLength: 128 }) }, closed),
   Type.Object({ type: Type.Literal('auth.loginOffline'), request_id: RequestIdSchema, login: InputName, password: Type.String({ minLength: 1, maxLength: 128 }) }, closed),
   Type.Object({ type: Type.Union([Type.Literal('auth.getContext'),Type.Literal('auth.logout'),Type.Literal('device.getStatus')]), request_id: RequestIdSchema }, closed),

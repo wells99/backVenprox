@@ -3,12 +3,33 @@ import { test } from 'node:test';
 import { Ajv } from 'ajv';
 import formats, { type FormatsPlugin } from 'ajv-formats';
 import { Type } from 'typebox';
+import { ProductInput, CustomerInput, CategoryInput, CustomerUpdate, businessIpcCommands, ListQuery } from '../packages/contracts/src/catalog-stock.js';
 import { CentsSchema, QuantityMilliSchema, DecimalCursorSchema, UuidSchema, UtcInstantSchema,
   BusinessDateSchema, normalizeName, normalizeNote, normalizeInternalCode, normalizeLoginKey,
   searchKey, validateBarcode, validateTimeZone, withinPayloadLimits, collectionSchema } from '../packages/contracts/src/common.js';
 
 const ajv = new Ajv({ strict: false, coerceTypes: false, removeAdditional: false });
 (formats as unknown as FormatsPlugin)(ajv);
+
+test('HTTP e IPC impõem os mesmos limites de cadastro antes da aplicação',()=>{
+  const product={name:'p'.repeat(100),internal_code:'i'.repeat(64),unit:'unit',price_cents:1,barcodes:['0'.repeat(53)]};
+  const customer={name:'c'.repeat(100),phone:'1'.repeat(15),email:'a@example.test'};
+  for(const [schema,input,invalid] of [
+    [ProductInput,product,{...product,name:'p'.repeat(101)}],
+    [ProductInput,product,{...product,barcodes:['0'.repeat(54)]}],
+    [ProductInput,product,{...product,internal_code:'i'.repeat(65)}],
+    [CustomerInput,customer,{...customer,phone:'1'.repeat(16)}],
+    [CustomerInput,customer,{...customer,email:'a'.repeat(255)}],
+    [CategoryInput,{name:'c'.repeat(100)},{name:'c'.repeat(101)}],
+    [CustomerUpdate,{expected_version:1,name:'c'.repeat(100)},{expected_version:1,name:'c'.repeat(101)}],
+  ] as const){assert.equal(ajv.validate(schema,input),true);assert.equal(ajv.validate(schema,invalid),false);}
+  const id='550e8400-e29b-41d4-a716-446655440000';
+  const command={type:'customers.createMinimal',request_id:'test',intention_id:id,id,input:customer};
+  assert.equal(ajv.validate(businessIpcCommands,command),true);
+  assert.equal(ajv.validate(businessIpcCommands,{...command,input:{...customer,phone:'1'.repeat(16)}}),false);
+  assert.equal(ajv.validate(ListQuery,{sort:'name_desc'}),true);
+  assert.equal(ajv.validate(ListQuery,{sort:'arbitrary_column'}),false);
+});
 test('texto normalizado por campo preserva apresentação, SQL, zeros e significado de credenciais', () => {
   assert.equal(normalizeName('  Cafe\u0301  '), 'Café');
   assert.equal(normalizeName('Café'), normalizeName('Cafe\u0301'));

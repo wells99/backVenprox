@@ -23,7 +23,8 @@ export class MysqlStore {
     try {
       const [rows] = await pool.query<RowDataPacket[]>('SELECT VERSION() AS version');
       const version = String(rows[0]?.version);
-      if (!version.startsWith('8.4.') && !/^11\.8\.\d+-MariaDB/.test(version)) throw new PersistenceError('SCHEMA_INCOMPATIBLE');
+      // Séries validadas: MySQL 8.4 e MariaDB 11.8/12.3; demais versões exigem homologação.
+      if (!version.startsWith('8.4.') && !/^(?:11\.8|12\.3)\.\d+-MariaDB/.test(version)) throw new PersistenceError('SCHEMA_INCOMPATIBLE');
       return new MysqlStore(pool, identity, version);
     } catch (error) { await pool.end(); throw translatePersistenceError(error); }
   }
@@ -33,11 +34,17 @@ export class MysqlStore {
   }
   private async unlock(connection: PoolConnection) { await connection.query("SELECT RELEASE_LOCK(CONCAT('venprox-schema-',DATABASE()))"); }
 
-  async migrate(migrations: readonly Migration[] = mysqlMigrations, afterStep?: (version: number, step: number) => void) {
+  async migrate(migrations: readonly Migration[] = mysqlMigrations, afterStep?: (version: number, step: number) => void, options: { existingOnly?: boolean } = {}) {
     const connection = await this.pool.getConnection();
     let locked = false;
     try {
       await this.lock(connection); locked = true;
+      if (options.existingOnly) {
+        const [tables] = await connection.query<RowDataPacket[]>('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', ['instance_identity']);
+        if (!tables.length) throw new PersistenceError('DATABASE_MISSING');
+        const [identity] = await connection.query<RowDataPacket[]>('SELECT store_id FROM instance_identity WHERE singleton=1');
+        assertIdentity(identity[0] ? { store_id: String(identity[0].store_id) } : undefined, this.identity);
+      }
       await connection.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
         version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, state VARCHAR(20) NOT NULL, step INT NOT NULL, applied_at VARCHAR(30)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`);
       const [history] = await connection.query<History[]>('SELECT * FROM schema_migrations ORDER BY version');
@@ -67,6 +74,9 @@ export class MysqlStore {
               const indexName=/^CREATE INDEX ([a-z_]+) ON /.exec(step.sql)?.[1];if(!indexName)throw new PersistenceError('SCHEMA_INCOMPATIBLE');
               const [indexes] = await connection.query<RowDataPacket[]>('SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?', [step.table,indexName]);
               if (!indexes.length) await connection.query(step.sql);
+            } else if (step.renameFrom) {
+              const [source]=await connection.query<RowDataPacket[]>('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?',[step.renameFrom]);
+              if(source.length)await connection.query(step.sql);
             } else if (step.checkColumn) {
               const [existing]=await connection.query<RowDataPacket[]>('SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?',[step.table,step.checkColumn]);
               if(!existing.length)await connection.query(step.sql);
@@ -94,6 +104,13 @@ export class MysqlStore {
   async provisionIdentity() {
     try { await this.pool.execute('INSERT INTO instance_identity VALUES(1,?)', [this.identity.store_id]); }
     catch (error) { throw translatePersistenceError(error); }
+  }
+
+  async prepareExisting(autoMigrate: boolean) {
+    // API startup upgrades only an already provisioned store. It never creates an installation or users.
+    if (autoMigrate) await this.migrate(undefined, undefined, { existingOnly: true });
+    await this.assertReady();
+    return this.status();
   }
   async assertReady(connection: Pick<PoolConnection, 'query'> = this.pool, lockSchema = false) {
     const [identity] = await connection.query<RowDataPacket[]>('SELECT store_id FROM instance_identity WHERE singleton=1');

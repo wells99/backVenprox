@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PersistenceError, type DatabaseIdentity, type OperationRecord } from '../../../application/src/persistence.js';
 
-export interface MigrationStep { sql: string; table: string; columns: readonly string[]; checkColumn?: string }
+export interface MigrationStep { sql: string; table: string; columns: readonly string[]; checkColumn?: string; renameFrom?: string }
 export interface Migration { version: number; steps: readonly MigrationStep[] }
 export const checksum = (migration: Migration) => createHash('sha256').update(JSON.stringify(migration)).digest('hex');
 export const maxSequence = 9223372036854775807n;

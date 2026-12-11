@@ -11,7 +11,17 @@ export function publicationValue(value:unknown):unknown {
   return value;
 }
 export const snapshotLimits={records:5000,bytes:4*1024*1024,milliseconds:6000,pageRecords:100,pageBytes:256*1024};
-const initial=['categories','products','product_barcodes','customers','store_settings','bill_reminders','reminder_occurrences','auth_roles','auth_users','stock_balances','server_sync_resolutions'];
+const initial=['credit_entries','categories','products','product_barcodes','customers','store_settings','bill_reminders','reminder_occurrences','auth_roles','auth_users','stock_balances','server_sync_resolutions'];
+// Initial catalog snapshots also carry the payment facts required to reverse fiado.
+const creditPaymentFilters:Record<string,string>={
+ cash_sessions:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=cash_sessions.store_id AND c.session_id=cash_sessions.id AND EXISTS(SELECT 1 FROM sales s WHERE s.store_id=c.store_id AND (s.id=c.id OR s.id=c.reverses_id)))',
+ sales:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=sales.store_id AND c.id=sales.id)',
+ sale_items:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=sale_items.store_id AND c.id=sale_items.sale_id)',
+ sale_payments:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=sale_payments.store_id AND c.id=sale_payments.sale_id)',
+ sale_reversals:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=sale_reversals.store_id AND c.id=sale_reversals.sale_id)',
+ reversal_items:'EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=reversal_items.store_id AND c.id=reversal_items.sale_id)',
+ refund_payments:'EXISTS(SELECT 1 FROM sale_reversals r JOIN credit_entries c ON c.store_id=r.store_id AND c.id=r.sale_id WHERE r.store_id=refund_payments.store_id AND r.id=refund_payments.reversal_id)',
+};
 const operational=[...initial,'auth_devices','stock_movements','cash_sessions','cash_movements','sales','sale_items','sale_payments','sale_reversals','reversal_items','refund_payments','cash_closures','server_device_state','server_session_frontiers','server_cash_reconciliations','server_catalog_proposals','audit_log'];
 const safeColumns:Record<string,string>={auth_users:'id,store_id,name,role,active,permissions_version,version',auth_devices:'id,store_id,code,active,version',auth_roles:'store_id,role,permissions,version',bill_reminders:'id,store_id,description,amount_cents,anchor_at,time_zone,frequency,interval_value AS `interval`,active,generation,version',server_sync_resolutions:"id,store_id,operation_id,JSON_UNQUOTE(JSON_EXTRACT(result_json,'$.outcome')) AS outcome"};
 export function publicationRepository(sql:BusinessSql,storeId:string):PublicationRepository {
@@ -31,7 +41,7 @@ export function publicationRepository(sql:BusinessSql,storeId:string):Publicatio
     changes:async(after,limit)=>(await sql.all('SELECT * FROM server_changes WHERE store_id=? AND cursor_value>? ORDER BY cursor_value LIMIT ?',[storeId,after,limit])).map((row)=>{const body=JSON.parse(String(row.payload_json)) as {publication_format?:number;payload:unknown;projection:NonNullable<PublishedChange['projection']>};return {cursor:String(row.cursor_value),event_version:body.publication_format===2?2 as const:1 as const,required:true,operation_id:String(row.operation_id),type:String(row.type),source:row.source as PublishedChange['source'],origin:row.origin_device_id===null?null:{device_id:String(row.origin_device_id),device_seq:String(row.origin_device_seq)},published_at:String(row.published_at),payload:body.publication_format===2?body.payload:body,...(body.publication_format===2?{projection:body.projection}:{})};}),
     capture:async(kind)=>{
       const started=performance.now(),records:SnapshotRecord[]=[],counts:Record<string,number>={};let bytes=0;
-      const tables=kind==='initial'?initial:operational;
+      const tables=kind==='initial'?[...initial,...Object.keys(creditPaymentFilters)]:operational;
       // One bounded current-read round trip discovers empty modules. Each subquery
       // locks its reference; the store barrier prevents any participating writer
       // from inserting/updating between this probe and the materialization.
@@ -39,7 +49,7 @@ export function publicationRepository(sql:BusinessSql,storeId:string):Publicatio
       for(const table of tables){
         if(performance.now()-started>snapshotLimits.milliseconds)throw limitError();
         // Fixed allowlist, bounded SQL. Locking reads see commits made before our barrier.
-        const rows=present[table]===null?[]:await sql.all(`SELECT ${safeColumns[table]??'*'} FROM ${table} WHERE store_id=? LIMIT ?`,[storeId,snapshotLimits.records-records.length+1]);
+        const rows=present[table]===null?[]:await sql.all(`SELECT ${safeColumns[table]??'*'} FROM ${table} WHERE store_id=? ${kind==='initial'&&creditPaymentFilters[table]?'AND '+creditPaymentFilters[table]:''} LIMIT ?`,[storeId,snapshotLimits.records-records.length+1]);
         // The effective B05 defaults also exist before their first lazy SQL save.
         if(table==='store_settings'&&!rows.length)rows.push({id:storeId,store_id:storeId,version:1,stock_policy:'permissive',strict_scope:'local_terminal',images_enabled:0});
         counts[table]=rows.length;

@@ -1,3 +1,4 @@
+import { creditRepository } from './credit-repository.js';
 import { createHash } from 'node:crypto';
 import type { BusinessRepository, BillReminder, ReminderOccurrence, Category, Customer, Entity, EntityKind, Intention, PageQuery, Product, Proposal, StockBalance, StockMovement, StoreSettings, TerminalSettings } from '../../../application/src/business-ports.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
@@ -53,7 +54,17 @@ export function businessRepository(sql:BusinessSql,storeId:string):BusinessRepos
   }
   async function page(kind:EntityKind,query:PageQuery):Promise<Entity[]> {
     const clauses:string[]=[],values:unknown[]=[];
-    if(query.after){clauses.push('id>?');values.push(query.after);}
+    const column=query.sort?.startsWith('price')?'price_cents':'search_key';
+    const direction=query.sort?.endsWith('desc')?'DESC':'ASC',comparison=direction==='DESC'?'<':'>';
+    if(query.after){
+      if(query.sort){
+        const anchor=await one<Record<string,unknown>>(kind,'AND id=?',[query.after]);
+        if(!anchor)throw new ApplicationError('INVALID_CURSOR','Reinicie a consulta do catálogo.','content');
+        clauses.push(`(${column}${comparison}? OR (${column}=? AND id${comparison}?))`);
+        values.push(anchor[column],anchor[column],query.after);
+      }else {clauses.push('id>?');values.push(query.after);}
+    }
+    if(kind==='products'&&query.category_id!==undefined){clauses.push(query.category_id===null?'category_id IS NULL':'category_id=?');if(query.category_id!==null)values.push(query.category_id);}
     if(query.active!==undefined){clauses.push('active=?');values.push(Number(query.active));}
     if(query.q){
       const escaped=query.q.replaceAll('=','==').replaceAll('%','=%').replaceAll('_','=_');
@@ -61,11 +72,13 @@ export function businessRepository(sql:BusinessSql,storeId:string):BusinessRepos
       clauses.push(kind==='products'?`(${basic} OR code_key LIKE ? ESCAPE '=' OR EXISTS(SELECT 1 FROM product_barcodes b WHERE b.store_id=products.store_id AND b.product_id=products.id AND b.active=1 AND b.barcode=?))`:basic);
       values.push(`%${escaped}%`); if(kind==='products')values.push(`%${(query.code_q??query.q.toUpperCase()).replaceAll('=','==').replaceAll('%','=%').replaceAll('_','=_')}%`,query.q);
     }
-    const result=await rows<Entity>(kind,`${clauses.length?`AND ${clauses.join(' AND ')}`:''} ORDER BY id LIMIT ?`,[...values,query.limit+1]);
+    const ordering=query.sort?`${column} ${direction},id ${direction}`:'id';
+    const result=await rows<Entity>(kind,`${clauses.length?`AND ${clauses.join(' AND ')}`:''} ORDER BY ${ordering} LIMIT ?`,[...values,query.limit+1]);
     if(kind==='products')return Promise.all(result.map((row)=>product(row.id).then((value)=>value!)));
     return result;
   }
   return {
+    ...creditRepository(sql,storeId),
     ...cashRepository(sql,storeId),
     ...salesRepository(sql,storeId),
     ...reversalRepository(sql,storeId),

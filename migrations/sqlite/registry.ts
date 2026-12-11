@@ -1,3 +1,4 @@
+import { sqliteCreditMigration } from './019-credit.js';
 import { sqliteMaintenanceMigration } from './016-maintenance.js';
 import { sqliteRemindersMigration } from './017-reminders.js';
 import { sqliteTerminalSessionMigration } from './018-terminal-session.js';
@@ -46,4 +47,4 @@ export const sqliteMigrations: readonly Migration[] = [
   sqliteJobsMigration,
   sqliteSyncCoordinatorMigration,
   sqliteQueryMigration,
-sqliteMaintenanceMigration,sqliteRemindersMigration,sqliteTerminalSessionMigration];
+sqliteMaintenanceMigration,sqliteRemindersMigration,sqliteTerminalSessionMigration,sqliteCreditMigration];

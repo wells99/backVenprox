@@ -19,7 +19,7 @@ export class ReminderService extends BusinessBase {
   constructor(deps:BusinessDependencies){super(deps);}
   async list(context:BusinessContext){this.authorize(context,'catalog.read');return this.transaction(async(tx)=>({rules:await tx.business.reminders(),occurrences:(await Promise.all((await tx.business.reminders()).map((r)=>tx.business.reminderOccurrences(r.id)))).flat(),scope:this.scope(),as_of:this.now()}));}
   private validate(input:ReminderSaveInput){
-    const description=required(input.description,160);if(!validMoney(input.amount_cents)||input.amount_cents>999999999)throw businessError('INVALID_REMINDER_AMOUNT','Informe um valor válido, inclusive zero, de até R$ 9.999.999,99.');
+    const description=required(input.description,100);if(!validMoney(input.amount_cents)||input.amount_cents>999999999)throw businessError('INVALID_REMINDER_AMOUNT','Informe um valor válido, inclusive zero, de até R$ 9.999.999,99.');
     if(!['once','daily','weekly','monthly','yearly'].includes(input.frequency)||!Number.isInteger(input.interval)||input.interval<1||input.interval>365)throw businessError('INVALID_REMINDER_FREQUENCY','Selecione uma frequência e um intervalo entre 1 e 365.');
     if(!validAt(input.due_at)||!validAt(input.at))throw businessError('INVALID_REMINDER_DATE','Informe uma data e hora válidas entre 2000 e 2099.');
     if(input.mode==='postpone'&&input.scope!=='occurrence')throw businessError('INVALID_REMINDER_ACTION');

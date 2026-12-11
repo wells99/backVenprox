@@ -4,8 +4,16 @@ import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { PersistenceError, type DatabaseIdentity } from '../../../application/src/persistence.js';
 import { mysqlMigrations } from '../../../../migrations/mysql/registry.js';
 
-const tableShapes = (version: number): Record<string, readonly string[]> => Object.fromEntries(mysqlMigrations.filter((migration)=>migration.version<=version)
-  .flatMap((migration) => migration.steps).map((step) => [step.table, step.columns]));
+const tableShapes = (version: number): Record<string, readonly string[]> => {
+  const tables:Record<string,readonly string[]>={};
+  for(const step of mysqlMigrations.filter(m=>m.version<=version).flatMap(m=>m.steps)){
+    const dropped=/^DROP TABLE(?: IF EXISTS)? ([a-z_]+)$/.exec(step.sql)?.[1];
+    if(dropped){delete tables[dropped];continue;}
+    if(step.renameFrom)delete tables[step.renameFrom];
+    tables[step.table]=step.columns;
+  }
+  return tables;
+};
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 interface Snapshot { format: 1; identity: DatabaseIdentity; tables: Record<string, unknown[][]>; schema_version: number }
 

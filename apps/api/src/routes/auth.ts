@@ -29,7 +29,7 @@ export async function registerAuthRoutes(scope: FastifyInstance, options: AuthHt
   const wrap = <T>(data: T, request: FastifyRequest) => ({ data, meta: { request_id: request.id } });
   const mutation = async (request: FastifyRequest) => {
     if (request.headers.origin !== options.origin || request.headers['sec-fetch-site'] === 'cross-site') throw new ApplicationError('ORIGIN_REJECTED', 'Origem da requisição inválida.', 'forbidden');
-    if (!['/api/v1/auth/login','/api/v1/setup/activate','/api/v1/devices/enroll'].includes(request.routeOptions.url ?? '')) {
+    if (!['/api/v1/auth/login','/api/v1/auth/initial-password','/api/v1/setup/activate','/api/v1/setup/activate-code','/api/v1/devices/enroll'].includes(request.routeOptions.url ?? '')) {
       const refresh = request.routeOptions.url === '/api/v1/auth/refresh';
       await service.checkCsrf(refresh ? request.cookies.venprox_refresh ?? '' : access(request), String(request.headers['x-csrf-token'] ?? ''), refresh);
     }
@@ -38,6 +38,9 @@ export async function registerAuthRoutes(scope: FastifyInstance, options: AuthHt
   const base = (id: string, description: string, isPublic = false) => ({ tags: ['Identity'], operationId: id, description,
     security: isPublic ? [] : security, response: errors });
   const normalizeIdentity = <T extends { login: string; name?: string }>(body: T) => ({ ...body, login: normalizeLoginKey(body.login), ...(body.name === undefined ? {} : { name: normalizeName(body.name) }) });
+
+  router.post('/api/v1/setup/activate-code',{preHandler:mutation,schema:{...base('activateStoreCode','Consome o código da loja provisionada pelo Painel, uma única vez.',true),body:contracts.ActivateCodeBody,response:{...errors,200:contracts.OkResponse}}},async(request)=>wrap(await service.activateCode(request.body.installation_token,request.ip),request));
+  router.post('/api/v1/auth/initial-password',{preHandler:mutation,schema:{...base('changeInitialPassword','Exige senha inicial e loja ativada. Não cria sessão; entre novamente com a nova senha.',true),body:contracts.InitialPasswordBody,response:{...errors,200:contracts.OkResponse}}},async(request)=>wrap(await service.changeInitialPassword(normalizeLoginKey(request.body.login),request.body.password,request.body.new_password,request.ip),request));
 
   router.post('/api/v1/setup/activate', { preHandler: mutation, schema: { ...base('activateInstallation', 'Token temporário de uso único. POST cria um administrador (201); repetição não reabre setup. Senha 12–128 caracteres, preservada. Exige Origin configurada.', true), body: contracts.ActivateBody,
     response: { ...errors, 201: successSchema(contracts.UserSchema) } } }, async (request, reply) => {

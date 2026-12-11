@@ -1,5 +1,6 @@
 import pino, { type DestinationStream } from 'pino';
 import type { LogLevel } from './config.js';
+import { PersistenceError } from '../../../application/src/persistence.js';
 
 export function createLogger(service: string, level: LogLevel, destination?: DestinationStream) {
   const options: pino.LoggerOptions = {
@@ -27,7 +28,8 @@ export function reportBootFailure(service: string, error: unknown): void {
   const logger = createLogger(service, 'error');
   const field = error instanceof Error && error.name === 'ConfigurationError' && 'field' in error
     ? String(error.field) : undefined;
-  logger.error({ event: 'boot_failed', code: field ? 'INVALID_CONFIGURATION' : 'STARTUP_FAILED', field },
+  const code=field?'INVALID_CONFIGURATION':error instanceof PersistenceError?error.code:'STARTUP_FAILED';
+  logger.error({ event: 'boot_failed', code, field },
     field ? `Configuração inválida: ${field}.` : 'Não foi possível iniciar o processo.');
   process.exitCode = 1;
 }

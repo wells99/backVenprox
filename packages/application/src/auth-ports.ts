@@ -10,6 +10,7 @@ export interface AuthLimit { bucket: string; store_id: string; attempts: number;
 export interface AuthGrant { id: string; store_id: string; user_id: string; device_id: string; issued_at: string; expires_at: string; permissions_version: number; revoked_at: string | null }
 export interface AuthReplay { operation_id: string; store_id: string; actor_id: string; command_hash: string; result_json: string }
 export interface AuthRepository {
+  initialPasswordUser(): Promise<string | undefined>; completeInitialPassword(at: string): Promise<void>;
   installation(): Promise<Installation>; saveInstallation(value: Installation): Promise<void>;
   user(id: string): Promise<AuthUser | undefined>; userByLogin(login: string): Promise<AuthUser | undefined>; users(): Promise<AuthUser[]>; saveUser(value: AuthUser): Promise<void>;
   sessionByAccess(hash: string): Promise<AuthSession | undefined>; sessionByRefresh(hash: string): Promise<AuthSession | undefined>; saveSession(value: AuthSession): Promise<void>; revokeUserSessions(userId: string, at: string): Promise<void>;

@@ -14,6 +14,7 @@ export class ReversalService extends BusinessBase {
     const reason=catalogText(input.reason,500,true);if(!reason)throw businessError('REASON_REQUIRED');const total=refundTotal(input.payments);if(total===undefined)throw businessError('INVALID_REFUND_PAYMENTS');
     const result=await this.transaction((tx)=>this.replay(tx,context,intention,{kind:'sales.reverse',device_id:this.deps.deviceId,input:{...input,reason}},async()=>{
       this.authorize(context,'sales.reverse');const original=await tx.business.sale(input.sale_id);if(!original)throw new ApplicationError('SALE_NOT_FOUND','Venda não encontrada.','not_found');
+      if(await tx.business.creditEntry(input.sale_id))throw businessConflict('CREDIT_PAYMENT_REVERSAL_REQUIRED','Reverta este pagamento pelo histórico de fiado do cliente para restaurar também a dívida.');
       if(await tx.business.reversalForSale(input.sale_id))throw businessConflict('ALREADY_REVERSED','A venda já foi integralmente revertida.');
       if(total>BigInt(original.sale.total_cents))throw businessError('REFUND_EXCEEDS_REMAINING');if(total!==BigInt(original.sale.total_cents))throw businessError('FULL_REFUND_REQUIRED','O cancelamento desta etapa exige restituição integral.');
       await new CashService(this.deps).requireOpen(tx,context,input.session_id,'sales.reverse');

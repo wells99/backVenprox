@@ -2,6 +2,8 @@ import { LocalSyncService } from './local-sync-service.js';
 import { ApplicationError } from './application-error.js';
 import type { SyncCoordinatorDependencies } from './sync-coordinator-ports.js';
 import type { PairedDevice } from './local-auth.js';
+import { hasCreditClockDifference } from '../../domain/src/credit.js';
+import type { SyncEnvelope } from './sync-ports.js';
 export class SyncCoordinator {
   private active:Promise<void>|undefined;
   readonly outbox:LocalSyncService;
@@ -46,12 +48,14 @@ export class SyncCoordinator {
         let context:{authorization_origin?:string;authorization_id?:string}|null=null;try{context=JSON.parse(source.authorization_context??'null') as {authorization_origin?:string;authorization_id?:string}|null;}catch{ /* prepareNext records the invalid origin durably. */ }
         const proof=context?.authorization_origin==='offline'&&context.authorization_id?await this.deps.proof(context.authorization_id):undefined;
         const row=await this.outbox.prepareNext(proof??null);if(!row)break;
-        if(row.state==='blocked'||row.state==='conflict'){
+        const original=row.envelope_json?JSON.parse(row.envelope_json) as SyncEnvelope:undefined;
+        const retryCreditClock=row.state==='blocked'&&row.last_code==='INVALID_CREDIT_EVENT'&&original&&hasCreditClockDifference(original.type,original.payload,original.occurred_at_device);
+        if((row.state==='blocked'||row.state==='conflict')&&!retryCreditClock){
           try{const receipt=await this.deps.gateway.receipt(device,row.operation_id);if(['APPLIED_BY_RESOLUTION','RESOLVED_WITHOUT_EFFECT'].includes(receipt.code)&&['applied','duplicate'].includes(receipt.status)){await this.outbox.acceptReceipt(row.operation_id,receipt);continue;}}catch(error){if(!(error instanceof ApplicationError&&error.kind==='not_found'))throw error;}
           await this.state('blocked',row.last_code);return;
         }
         if(row.next_attempt_at&&row.next_attempt_at>this.deps.clock.now().toISOString()){await this.state('retry_wait',row.last_code);return;}
-        const envelope=await this.outbox.markSending(row.operation_id);sending=row.operation_id;
+        const envelope=await this.outbox.markSending(row.operation_id,Boolean(retryCreditClock));sending=row.operation_id;
         const receipt=await this.deps.gateway.push(device,envelope);await this.outbox.acceptReceipt(row.operation_id,receipt);sending=undefined;
         if(!['applied','duplicate'].includes(receipt.status)){await this.state('blocked',receipt.code);return;}
       }

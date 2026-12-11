@@ -79,7 +79,7 @@ test('B11 MySQL real: commit/cursor, snapshots e contratos HTTP',{skip:!process.
       const creating=waiting.createSnapshot(credential,'initial');await captured.promise;
       const writing=catalog.updateProduct(context,f.product.id,randomUUID(),1,{price_cents:333,active:false}).then(()=>{updated=true;});
       assert.equal(updated,false);release.resolve();const manifest=await creating;await writing;
-      assert.equal(manifest.cut_cursor,before.cursor);assert.equal(manifest.modules.credit,0);assert.equal(manifest.modules.reminders,0);assert.equal('sales' in manifest.counts,false);assert.equal('auth_devices'in manifest.counts,false);
+      assert.equal(manifest.cut_cursor,before.cursor);assert.equal(manifest.modules.credit,1);assert.equal(manifest.modules.reminders,1);assert.equal(manifest.counts.sales,0);assert.equal('auth_devices'in manifest.counts,false);
       assert.ok(Value.Check(ManifestResponse,{data:manifest,meta:{request_id:'test'}}));
       const pages=await Promise.all(manifest.pages.map((p)=>download.page(credential,manifest.id,p.page)));
       assert.ok(pages.length>=3);

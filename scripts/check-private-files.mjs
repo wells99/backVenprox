@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 // Verifica o índice inteiro, inclusive arquivos já rastreados antes do .gitignore.
 const workingTree = process.argv.includes('--working-tree');
 const files = [...new Set(execFileSync('git', workingTree ? ['ls-files', '-co', '--exclude-standard', '-z'] : ['ls-files', '-z'], { encoding: 'utf8', windowsHide: true }).split('\0').filter(Boolean))];
-const privateValues = readdirSync('.',{withFileTypes:true}).filter((entry)=>entry.isFile()&&entry.name.startsWith('.env')).flatMap((entry)=>
+const privateValues = readdirSync('.',{withFileTypes:true}).filter((entry)=>entry.isFile()&&entry.name.startsWith('.env')&&!entry.name.endsWith('.example')).flatMap((entry)=>
   Object.entries(parseEnv(readFileSync(entry.name,'utf8'))).filter(([name])=>/(?:PASSWORD|SECRET|TOKEN|FINGERPRINT_KEY)$/.test(name)).map(([,value])=>value)).filter((value)=>value.length>=12);
 const privatePath = /(?:^|\/)(?:\.env[^/]*|backdocs|docs|node_modules|artifacts|dist)(?:\/|$)|\.(?:md|db|sqlite|pem|key)$/i;
 const secret = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|https?:\/\/[^\s/@]+:[^\s/@]+@/;

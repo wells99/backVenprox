@@ -98,9 +98,12 @@ test('B12 coordenador HTTP real, snapshots, conflitos e revisão atômica',{skip
     });
     await t.test('proposta offline preserva base; reaplicação muda apenas o patch e usa nova intenção',async()=>{
       const intention=randomUUID(),localCatalog=new CatalogService(localBusiness()),web=new CatalogService({...f.businessDeps,local:false,remoteWritesEnabled:true});
+      // Current local writers save matching versions directly. A stale editor
+      // produces a proposal after a newer catalog version has been downloaded.
+      await web.updateProduct(f.context,f.product.id,randomUUID(),1,{name:'Nome atualizado web',price_cents:150});await coordinator.cycle();
       await localCatalog.updateProduct(f.context,f.product.id,intention,1,{price_cents:250});
       const original=local.database.prepare('SELECT * FROM catalog_proposals WHERE intention_id=?').get(intention) as {base_json:string;proposal_json:string};
-      await web.updateProduct(f.context,f.product.id,randomUUID(),1,{name:'Nome atualizado web',price_cents:150});await coordinator.cycle();
+      await coordinator.cycle();
       const stored=local.database.prepare('SELECT * FROM catalog_proposals WHERE intention_id=?').get(intention) as typeof original&{status:string};assert.equal(stored.base_json,original.base_json);assert.equal(stored.proposal_json,original.proposal_json);assert.equal(stored.status,'conflict');
       const id=randomUUID(),command:ResolutionCommand={operation_id:intention,expected_version:1,action:'accept_proposal',reason:'Revisão de preço'};
       await assert.rejects(resolutions.submit(f.context,id,command),fails('CATALOG_VERSION_CONFLICT'));

@@ -31,14 +31,14 @@ test('duração do terminal persiste no SQLite e na outbox; limites e versão s�
   } finally {await f.close();}
 });
 
-test('atualização SQLite 17 → 18 preserva a identidade e os dados e cria cópia anterior',async()=>{
+test('atualização SQLite 17 → 19 preserva a identidade e os dados e cria cópia anterior',async()=>{
   const f=await financialFixture('sqlite','b14',17);
   try {
     assert.ok(f.store instanceof SqliteStore);
     f.store.database.prepare('INSERT INTO terminal_settings(store_id,device_id) VALUES(?,?)').run(f.identity.store_id,f.identity.device_id);
     const before=await f.rows('terminal_settings');
     await f.store.migrate();
-    assert.equal(f.store.status().schema_version,18);f.store.validateIdentity();
+    assert.equal(f.store.status().schema_version,19);f.store.validateIdentity();
     const after=await f.rows('terminal_settings');
     assert.deepEqual(after.map(({session_hours,...row})=>{assert.equal(session_hours,1);return row;}),before);
     assert.ok((await readdir(f.directory)).some(name=>name.startsWith('terminal.db.before-migration-')));

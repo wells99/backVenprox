@@ -23,6 +23,7 @@ export function identityGateway(origin: string): RemoteIdentityGateway {
       if (!response.ok) {
         const code = data && typeof data === 'object' && 'error' in data && data.error && typeof data.error === 'object' && 'code' in data.error ? String(data.error.code) : 'REMOTE_AUTH_FAILED';
         if (code === 'OFFLINE_DISABLED') throw new ApplicationError(code,'Acesso offline desativado.','conflict');
+        if (['PASSWORD_CHANGE_REQUIRED','STORE_ACTIVATION_REQUIRED','INITIAL_PASSWORD_ALREADY_CHANGED'].includes(code)) throw new ApplicationError(code,code==='PASSWORD_CHANGE_REQUIRED'?'Troque a senha inicial para continuar.':code==='STORE_ACTIVATION_REQUIRED'?'Ative a loja na página web com o código recebido.':'A senha inicial já foi trocada. Entre com a senha atual.','forbidden');
         if (code === 'DEVICE_INVITATION_REQUIRED') throw new ApplicationError(code,'Esta loja já possui terminais. Solicite um convite ao administrador e pareie este computador.','forbidden');
         if (code === 'DEVICE_RECOVERY_REQUIRED') throw new ApplicationError(code,'Este terminal já foi registrado. Consulte o administrador antes de recuperar o pareamento.','conflict');
         if (code === 'PERMISSION_DENIED') throw new ApplicationError(code,'Somente um administrador pode preparar o primeiro terminal.','forbidden');
@@ -35,6 +36,7 @@ export function identityGateway(origin: string): RemoteIdentityGateway {
     }
   }
   return {
+    changeInitialPassword: async(login,password,newPassword)=>{await request('/api/v1/auth/initial-password',{login,password,new_password:newPassword});return {ok:true};},
     enroll: async (token, deviceId) => {
       const result = await request('/api/v1/devices/enroll',{ invitation_token: token, device_id: deviceId });
       if (!Value.Check(EnrollmentResponse,result.data)) throw new ApplicationError('REMOTE_CONTRACT_INVALID','Resposta de pareamento inválida.','unavailable');

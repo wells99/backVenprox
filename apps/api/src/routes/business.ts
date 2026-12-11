@@ -1,3 +1,5 @@
+import { CreditHistoryResponse } from '../../../../packages/contracts/src/credit.js';
+import type { CreditService } from '../../../../packages/application/src/credit-service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import type { CatalogService } from '../../../../packages/application/src/catalog-service.js';
@@ -7,20 +9,21 @@ import * as schemas from '../../../../packages/contracts/src/catalog-stock.js';
 import { ErrorSchema, successSchema } from '../../../../packages/contracts/src/common.js';
 import { registerCashRoutes, type CashHttpService } from './cash.js';
 
-export interface BusinessHttpServices {catalog:Pick<CatalogService,'list'|'get'|'createCategory'|'updateCategory'|'createProduct'|'updateProduct'|'createCustomer'|'updateCustomer'|'settings'|'changeSettings'>;stock:Pick<StockService,'balances'|'movements'>;cash?:CashHttpService}
+export interface BusinessHttpServices {credit?:Pick<CreditService,'history'>;catalog:Pick<CatalogService,'list'|'get'|'createCategory'|'updateCategory'|'createProduct'|'updateProduct'|'createCustomer'|'updateCustomer'|'settings'|'changeSettings'>;stock:Pick<StockService,'balances'|'movements'>;cash?:CashHttpService}
 export function registerBusinessRoutes(router:FastifyInstance,services:BusinessHttpServices,authenticate:(request:FastifyRequest)=>Promise<BusinessContext>,mutation:(request:FastifyRequest)=>Promise<void>){
   if(services.cash)registerCashRoutes(router,services.cash,authenticate);
   const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,413:ErrorSchema,422:ErrorSchema,500:ErrorSchema,503:ErrorSchema};
   const base=(operationId:string,tag='Catalog')=>({operationId,tags:[tag],security:[{sessionCookie:[]}],response:errors,description:'Consulta autenticada da loja da instalação; exige catalog.read. Retorna somente campos autorizados, nunca credenciais. Cadastro não encontrado retorna 404.'});
   const wrap=(data:unknown,request:FastifyRequest)=>({data,meta:{request_id:request.id}});
   const page=(result:{items:unknown[];next_cursor:string|null;scope:string;as_of:string},request:FastifyRequest)=>({data:{items:result.items},meta:{request_id:request.id,next_cursor:result.next_cursor,scope:result.scope,as_of:result.as_of}});
-  const query=(raw:schemas.HttpListQuery)=>({...raw,...(raw.limit===undefined?{}:{limit:Number(raw.limit)}),...(raw.active===undefined?{}:{active:raw.active==='true'})}) as {q?:string;after?:string;limit?:number;active?:boolean};
+  const query=(raw:schemas.HttpListQuery)=>({...raw,...(raw.limit===undefined?{}:{limit:Number(raw.limit)}),...(raw.active===undefined?{}:{active:raw.active==='true'})}) as Parameters<typeof services.catalog.list>[2];
   const intention=(request:FastifyRequest)=>String(request.headers['idempotency-key']);
+  if(services.credit)router.get('/api/v1/customers/:id/credit',{schema:{...base('getCustomerCredit'),params:schemas.IdParams,querystring:schemas.ListQuery,response:{...errors,200:CreditHistoryResponse}}},async(request)=>wrap(await services.credit!.history(await authenticate(request),(request.params as {id:string}).id,query(request.query as schemas.HttpListQuery)),request));
   for(const kind of ['categories','products','customers'] as const){
     const item=kind==='products'?schemas.Product:kind==='categories'?schemas.Category:schemas.Customer;
     const input=kind==='products'?schemas.ProductInput:kind==='categories'?schemas.CategoryInput:schemas.CustomerInput;
     const update=kind==='products'?schemas.ProductUpdate:kind==='categories'?schemas.CategoryUpdate:schemas.CustomerUpdate;
-    router.get(`/api/v1/${kind}`,{schema:{...base(`list_${kind}`),querystring:schemas.ListQuery,response:{...errors,200:schemas.CatalogResponse},description:'Base confirmada conhecida pelo servidor; paginação por ID, q por nome/código/barcode, active opcional. Custo exige costs.read.'}},async(request)=>page(await services.catalog.list(await authenticate(request),kind,query(request.query as schemas.HttpListQuery)),request));
+    router.get(`/api/v1/${kind}`,{schema:{...base(`list_${kind}`),querystring:schemas.ListQuery,response:{...errors,200:schemas.CatalogResponse},description:'Base confirmada conhecida pelo servidor; paginação estável por ID ou ordenada por nome/preço; q por nome/código/barcode, active opcional. Custo exige costs.read.'}},async(request)=>page(await services.catalog.list(await authenticate(request),kind,query(request.query as schemas.HttpListQuery)),request));
     router.get(`/api/v1/${kind}/:id`,{schema:{...base(`get_${kind}`),params:schemas.IdParams,response:{...errors,200:successSchema(item)}}},async(request)=>wrap(await services.catalog.get(await authenticate(request),kind,(request.params as {id:string}).id),request));
     router.post(`/api/v1/${kind}`,{preHandler:mutation,schema:{...base(`create_${kind}`),headers:schemas.IntentionHeaders,body:input,response:{...errors,201:successSchema(item)},description:'catalog.write, Origin e X-CSRF-Token. Idempotency-Key UUID estável. Publicação atômica B11 ativa no perfil operacional; ausência do publicador retorna 503 CATALOG_PUBLICATION_REQUIRED.'}},async(request,reply)=>{
       const context=await authenticate(request),key=intention(request);

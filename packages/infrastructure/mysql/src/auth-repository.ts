@@ -35,6 +35,8 @@ export function mysqlAuthRepository(connection: Pick<Connection,'query'|'execute
     await publication.publish({operation_id,type,source:'identity',payload:safe,published_at:new Date().toISOString()});
   }
   return {
+    initialPasswordUser: async () => (await one<{user_id:string}>('auth_initial_password','AND changed_at IS NULL',[]))?.user_id,
+    completeInitialPassword: async (at) => { active(); await connection.execute('UPDATE auth_initial_password SET changed_at=? WHERE store_id=? AND changed_at IS NULL',[at,storeId]); },
     installation: async () => {
       active();
       const [result] = await connection.query<RowDataPacket[]>('SELECT * FROM auth_installation WHERE store_id=? FOR UPDATE', [storeId]);

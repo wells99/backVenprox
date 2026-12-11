@@ -2,6 +2,7 @@ import { ApplicationError } from './application-error.js';
 import type { LocalSyncDependencies, LocalSyncContext, LocalDelivery, LocalSyncReceipt } from './local-sync-ports.js';
 import type { SyncEnvelope } from './sync-ports.js';
 import type { AuthorizedContext } from '../../domain/src/authorization.js';
+import { hasCreditClockDifference } from '../../domain/src/credit.js';
 const failure=(code:string)=>new ApplicationError(code,'Não foi possível avançar esta operação; o conteúdo original foi preservado.','conflict');
 // Durable outbox primitives for the B12 coordinator. No network or financial
 // reexecution occurs here; only a verified receipt may acknowledge the source.
@@ -38,9 +39,11 @@ export class LocalSyncService {
     }
     const value={...base,envelope_json:JSON.stringify(envelope),payload_hash:envelope.payload_hash};await tx.sync.save(value);return value;
   });}
-  async markSending(id:string){return this.deps.unitOfWork.run(async(tx)=>{
+  async markSending(id:string,retryCreditClock=false){return this.deps.unitOfWork.run(async(tx)=>{
     const next=await tx.sync.sourceNext(),row=await tx.sync.delivery(id);
-    if(!row||next?.operation_id!==id||!row.envelope_json||!['pending','retry_wait'].includes(row.state)||row.next_attempt_at!==null&&row.next_attempt_at>this.now())throw failure('SYNC_OPERATION_NOT_ELIGIBLE');
+    let clockRetry=false;
+    if(retryCreditClock&&row?.state==='blocked'&&row.last_code==='INVALID_CREDIT_EVENT'&&row.envelope_json){const e=JSON.parse(row.envelope_json) as SyncEnvelope;clockRetry=hasCreditClockDifference(e.type,e.payload,e.occurred_at_device);}
+    if(!row||next?.operation_id!==id||!row.envelope_json||!['pending','retry_wait'].includes(row.state)&&!clockRetry||row.next_attempt_at!==null&&row.next_attempt_at>this.now())throw failure('SYNC_OPERATION_NOT_ELIGIBLE');
     const value={...row,state:'sending' as const,attempts:row.attempts+1,next_attempt_at:null};await tx.sync.save(value);return JSON.parse(value.envelope_json!) as SyncEnvelope;
   });}
   async acceptReceipt(id:string,value:unknown){

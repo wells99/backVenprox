@@ -11,6 +11,7 @@ function fixture(role: AuthUser['role'] = 'admin') {
   const user:AuthUser={id:userId,store_id:storeId,login_key:'owner',name:'Dono',password_hash:'hash',role,active:true,permissions_version:1,version:1};
   let installation:Installation={store_id:storeId,setup_hash:'',setup_expires:'2026-12-01T00:00:00.000Z',activated_at:'2026-11-01T00:00:00.000Z',store_name:'Teste',offline_ttl_seconds:0,next_device_code:1};
   const repo={
+    initialPasswordUser:async()=>undefined,completeInitialPassword:async()=>{},
     installation:async()=>installation,saveInstallation:async(value:Installation)=>{installation=value;},
     user:async(id:string)=>id===userId?user:undefined,userByLogin:async(login:string)=>login==='owner'?user:undefined,users:async()=>[user],saveUser:async()=>{},
     sessionByAccess:async(hash:string)=>[...sessions.values()].find(s=>s.access_hash===hash),sessionByRefresh:async(hash:string)=>[...sessions.values()].find(s=>s.refresh_hash===hash),saveSession:async(session:AuthSession)=>{sessions.set(session.id,session);},revokeUserSessions:async()=>{},

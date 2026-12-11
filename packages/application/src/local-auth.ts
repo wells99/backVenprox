@@ -14,6 +14,7 @@ export interface LocalIdentityCache {
   proof?(authorizationId:string):Promise<string|undefined>;
 }
 export interface RemoteIdentityGateway {
+  changeInitialPassword?(login:string,password:string,newPassword:string):Promise<{ok:true}>;
   enroll(token: string, deviceId: string): Promise<PairedDevice>;
   login(login: string, password: string, device: PairedDevice | undefined, deviceId: string, sessionHours?:number): Promise<{ context: AuthorizedContext; device: PairedDevice; authorization?: string; offlineRenewalUnavailable?: boolean }>;
   logout(device: PairedDevice): Promise<void>;
@@ -24,6 +25,10 @@ export class LocalAuthService {
   constructor(private readonly options: { storeId: string; deviceId: string; cache: LocalIdentityCache; gateway: RemoteIdentityGateway;
     crypto: Pick<AuthCrypto,'hashPassword'|'verifyPassword'|'verifyGrant'>; clock: Clock; sessionHours?:()=>Promise<number> }) { this.dummyHash = options.crypto.hashPassword('offline-dummy-not-an-account'); }
   private now() { return this.options.clock.now().toISOString(); }
+  async changeInitialPassword(login:string,password:string,newPassword:string) {
+    if(!this.options.gateway.changeInitialPassword)throw new ApplicationError('IDENTITY_SERVER_UNAVAILABLE','Atualize o servidor para trocar a senha inicial.','unavailable');
+    return this.options.gateway.changeInitialPassword(login,password,newPassword);
+  }
   private async sessionHours() {
     const hours = await this.options.sessionHours?.() ?? 1;
     if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');

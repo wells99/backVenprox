@@ -99,3 +99,4 @@ const startup=start();
 // The development launcher owns this optional IPC channel. Finish boot before
 // closing so its interruption cannot strand the SQLite writer lock mid-startup.
 if(process.connected)process.once('disconnect',()=>{void startup.then(close);});
+process.on('message',(value:unknown)=>{if(value&&typeof value==='object'&&'type' in value&&value.type==='venprox.launcher.shutdown')void startup.then(close);});

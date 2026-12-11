@@ -59,6 +59,43 @@ async function fixture(engine:'sqlite'|'mysql'){
   }};
 }
 
+test('limites de cadastro e ordenação global com paginação e filtros no SQLite',async()=>{
+  const f=await fixture('sqlite'),{catalog,context}=f;
+  try {
+    const product={name:'a'.repeat(100),internal_code:'LIMITS',unit:'unit' as const,price_cents:1,barcodes:['0'.repeat(53)]};
+    const created=await catalog.createProduct(context,randomUUID(),product) as Product;
+    await assert.rejects(catalog.createProduct(context,randomUUID(),{...product,name:'a'.repeat(101)}),fails('INVALID_TEXT'));
+    await assert.rejects(catalog.updateProduct(context,created.id,randomUUID(),1,{name:'a'.repeat(101)}),fails('INVALID_TEXT'));
+    await assert.rejects(catalog.createProduct(context,randomUUID(),{...product,barcodes:['1'.repeat(54)]}),fails('INVALID_BARCODE'));
+    await assert.rejects(catalog.createProduct(context,randomUUID(),{...product,internal_code:'x'.repeat(65)}),fails('INVALID_TEXT'));
+    const customer=await catalog.createCustomer(context,randomUUID(),{name:'c'.repeat(100),phone:'1'.repeat(15)}) as Customer;
+    await assert.rejects(catalog.createCustomer(context,randomUUID(),{name:'c'.repeat(101)}),fails('INVALID_TEXT'));
+    await assert.rejects(catalog.updateCustomer(context,customer.id,randomUUID(),1,{phone:'1'.repeat(16)}),fails('INVALID_TEXT'));
+    await assert.rejects(catalog.createCategory(context,randomUUID(),{name:'c'.repeat(101)}),fails('INVALID_TEXT'));
+    const expected:Product[]=[];
+    for(let i=0;i<60;i++)expected.push(await catalog.createProduct(context,randomUUID(),{name:'Ordenação '+String(59-i).padStart(2,'0'),internal_code:'SORT-'+i,unit:'unit',price_cents:i%5,active:i%3!==0}) as Product);
+    for(const sort of ['name_asc','name_desc','price_asc','price_desc'] as const){
+      for(const active of [undefined,true,false]){
+        const received:Product[]=[],seen=new Set<string>();let after:string|undefined;
+        do{
+          const result=await catalog.list(context,'products',{sort,q:'ordenacao',limit:7,...(active===undefined?{}:{active}),...(after?{after}:{})});
+          received.push(...result.items as unknown as Product[]);
+          after=result.next_cursor??undefined;
+          if(after){assert.equal(seen.has(after),false,'cursor repeated');seen.add(after);}
+        }while(after);
+        const ascending=sort.endsWith('asc'),byPrice=sort.startsWith('price');
+        const sorted=expected.filter(p=>active===undefined||p.active===active).sort((a,b)=>{
+          const primary=byPrice?a.price_cents-b.price_cents:a.name.localeCompare(b.name);
+          return (primary||(a.id<b.id?-1:a.id>b.id?1:0))*(ascending?1:-1);
+        });
+        assert.deepEqual(received.map(p=>p.id),sorted.map(p=>p.id));
+      }
+    }
+    await assert.rejects(catalog.list(context,'customers',{sort:'price_asc'}),fails('INVALID_CATALOG_SORT'));
+    await assert.rejects(catalog.list(context,'products',{q:'x'.repeat(121)}),fails('INVALID_SEARCH'));
+  }finally{await f.close();}
+});
+
 for(const engine of ['sqlite','mysql'] as const)test(`B05/B06 ${engine}: catálogo versionado e livro/projeção transacionais`,{skip:engine==='mysql'&&!process.env.MYSQL_PASSWORD,timeout:90000},async(t)=>{
   const f=await fixture(engine),{catalog,stock,context:admin,deps}=f;
   const operator={...admin,permissions:rolePermissions.operator};

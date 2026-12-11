@@ -8,6 +8,7 @@ export const QuantityMilliSchema = Type.Integer({ minimum: 1, maximum: Number.MA
 export const DecimalCursorSchema = Type.String({ pattern: '^(0|[1-9][0-9]*)$', maxLength: 128 });
 export const UtcInstantSchema = Type.String({ format: 'date-time', pattern: 'Z$' });
 export const BusinessDateSchema = Type.String({ format: 'date' });
+// Read historical snapshots with the original storage limit; new input is limited to 53.
 export const BarcodeSchema = Type.String({ pattern: '^[0-9]{1,64}$' });
 export const MetaSchema = Type.Object({
   request_id: RequestIdSchema,
@@ -51,13 +52,13 @@ function normalizeText(value: string, field: string, maxLength: number, multilin
   if (!normalized || [...normalized].length > maxLength || /[\p{Cc}\p{Cf}]/u.test(controls)) throw new ContractInputError(field);
   return normalized;
 }
-export const normalizeName = (value: string) => normalizeText(value, 'name', 120, false);
+export const normalizeName = (value: string) => normalizeText(value, 'name', 100, false);
 export const normalizeNote = (value: string) => normalizeText(value, 'note', 2000, true);
 export const normalizeInternalCode = (value: string) => normalizeText(value.normalize('NFC').toUpperCase(), 'internal_code', 64, false);
 export const normalizeLoginKey = (value: string) => normalizeText(value.normalize('NFC').toLowerCase(), 'login', 120, false);
 export const searchKey = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 export function validateBarcode(value: string): string {
-  if (!/^[0-9]{1,64}$/.test(value)) throw new ContractInputError('barcode');
+  if (!/^[0-9]{1,53}$/.test(value)) throw new ContractInputError('barcode');
   return value;
 }
 // Senha/token/assinatura/conteúdo canônico não recebem transformação.

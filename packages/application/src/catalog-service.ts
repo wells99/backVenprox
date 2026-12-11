@@ -1,5 +1,5 @@
 import { BusinessBase, businessError, businessConflict, versionConflict } from './business-base.js';
-import type { BusinessContext, BusinessTransaction, Category, Customer, CustomerInput, CustomerPatch, Entity, EntityKind, Product, ProductInput, ProductPatch, SettingsPatch, StoreSettings } from './business-ports.js';
+import type { BusinessContext, BusinessTransaction, CatalogSort, Category, Customer, CustomerInput, CustomerPatch, Entity, EntityKind, Product, ProductInput, ProductPatch, SettingsPatch, StoreSettings } from './business-ports.js';
 import { catalogSearchKey, catalogText, units, validMoney, validPhone } from '../../domain/src/catalog-stock.js';
 import { idCursor } from '../../domain/src/cursors.js';
 import { ApplicationError } from './application-error.js';
@@ -9,18 +9,18 @@ export function publicEntity<T extends Entity>(value:T,context:BusinessContext) 
   if('code_key' in rest){const {code_key:_key,cost_cents,...product}=rest;return {...product,...(context.permissions.includes('costs.read')?{cost_cents}:{})};}
   return rest;
 }
-const text=(value:unknown,max=120)=>{const result=catalogText(value,max);if(result===undefined)throw businessError('INVALID_TEXT');return result;};
+const text=(value:unknown,max=100)=>{const result=catalogText(value,max);if(result===undefined)throw businessError('INVALID_TEXT',`Informe um texto válido com até ${max} caracteres.`);return result;};
 export class CatalogService extends BusinessBase {
   private productInput(input:ProductInput):ProductInput {
     const code=text(input.internal_code,64);text(code.toUpperCase(),64);
     if(!units.includes(input.unit)||!validMoney(input.price_cents)||(input.cost_cents!==undefined&&input.cost_cents!==null&&!validMoney(input.cost_cents)))throw businessError('INVALID_PRODUCT_VALUE');
     const barcodes=input.barcodes??[];
-    if(barcodes.length>10||new Set(barcodes).size!==barcodes.length||barcodes.some((barcode)=>!/^[0-9]{1,64}$/.test(barcode)))throw businessError('INVALID_BARCODE');
+    if(barcodes.length>10||new Set(barcodes).size!==barcodes.length||barcodes.some((barcode)=>!/^[0-9]{1,53}$/.test(barcode)))throw businessError('INVALID_BARCODE','Informe até 10 códigos de barras de até 53 dígitos cada.');
     return {name:text(input.name),internal_code:code,unit:input.unit,price_cents:input.price_cents,barcodes,
       ...(input.cost_cents===undefined?{}:{cost_cents:input.cost_cents}),...(input.category_id===undefined?{}:{category_id:input.category_id}),...(input.active===undefined?{}:{active:input.active})};
   }
   private customerInput(input:CustomerInput):CustomerInput {
-    const phone=input.phone===undefined?undefined:input.phone===null?null:text(input.phone,40);
+    const phone=input.phone===undefined?undefined:input.phone===null?null:text(input.phone,15);
     const email=input.email===undefined?undefined:input.email===null?null:text(input.email,254);
     if(phone&&!validPhone(phone))throw businessError('INVALID_PHONE','O telefone deve conter somente números.');
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw businessError('INVALID_EMAIL');
@@ -36,14 +36,17 @@ export class CatalogService extends BusinessBase {
     const value=kind==='products'?await tx.business.product(id):kind==='categories'?await tx.business.category(id):await tx.business.customer(id);
     if(!value)throw new ApplicationError('ENTITY_NOT_FOUND','Cadastro não encontrado.','not_found');return value;
   }
-  async list(context:BusinessContext,kind:EntityKind,query:{q?:string;after?:string;limit?:number;active?:boolean}={}){
+  async list(context:BusinessContext,kind:EntityKind,query:{q?:string;after?:string;limit?:number;active?:boolean;sort?:CatalogSort;category_id?:string}={}){
     this.authorize(context,'catalog.read');const page=this.pageQuery(query);
-    return this.transaction(async(tx)=>{const rows=await tx.business.page(kind,page);const items=rows.slice(0,page.limit);
+    if(query.category_id!==undefined&&(kind!=='products'||query.category_id!=='none'&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.category_id)))throw businessError('INVALID_CATEGORY_FILTER');
+    if(query.q!==undefined&&[...query.q].length>120)throw businessError('INVALID_SEARCH');
+    if(query.sort!==undefined&&(!['name_asc','name_desc','price_asc','price_desc'].includes(query.sort)||kind!=='products'&&query.sort.startsWith('price')))throw businessError('INVALID_CATALOG_SORT');
+    return this.transaction(async(tx)=>{const rows=await tx.business.page(kind,{...page,...(query.sort?{sort:query.sort}:{}),...(query.category_id===undefined?{}:{category_id:query.category_id==='none'?null:query.category_id})});const items=rows.slice(0,page.limit);
       return {items:items.map((value)=>publicEntity(value,context)),next_cursor:rows.length>page.limit?idCursor(items.at(-1)!.id):null,scope:this.scope(),as_of:this.now()};});
   }
   async get(context:BusinessContext,kind:EntityKind,id:string){this.authorize(context,'catalog.read');return this.transaction(async(tx)=>publicEntity(await this.entity(tx,kind,id),context));}
   async createCategory(context:BusinessContext,intention:string,input:{name:string;active?:boolean}){
-    this.authorize(context,'catalog.write');this.writesAllowed();if(this.deps.local)throw businessError('LOCAL_CATEGORY_CREATION_NOT_SUPPORTED');
+    this.authorize(context,'catalog.write');this.writesAllowed();
     const name=text(input.name),id=this.deps.ids.generate();
     const result=await this.transaction((tx)=>this.replay(tx,context,intention,{kind:'category.create',name,active:input.active??true},async()=>{
       const category:Category={id,store_id:this.deps.storeId,name,search_key:catalogSearchKey(name),active:input.active??true,version:1};
