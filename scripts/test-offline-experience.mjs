@@ -78,6 +78,7 @@ try {
   assert.ok(Math.abs((await page.locator('.sidebar').boundingBox()).width-228.8)<1);
   await capture('experience-sales-toast.png');
   await page.getByRole('link',{name:'Configurações',exact:true}).click();await page.locator('.reminder-toast').waitFor();
+  await page.getByRole('button',{name:'Terminal',exact:true}).click();
   await page.getByLabel('Duração do login',{exact:true}).selectOption('24');await page.getByRole('button',{name:'Salvar duração',exact:true}).click();
   await until(()=>inspect('SELECT session_hours FROM terminal_settings').session_hours===24,'Duração não persistiu');
   await page.getByLabel('Duração do login',{exact:true}).waitFor();
@@ -86,7 +87,8 @@ try {
   await page.getByRole('link',{name:'Nova venda',exact:true}).click();await page.getByLabel('Buscar produto',{exact:true}).waitFor();
   assert.equal(await page.locator('.sidebar').count(),0);await page.locator('.reminder-toast').waitFor();
   await capture('experience-dedicated-sale.png');
-  await page.getByRole('button',{name:/Café teste offline/}).click();await page.getByRole('cell',{name:'Café teste offline',exact:true}).waitFor();
+  await page.getByLabel('Buscar produto',{exact:true}).fill('Café');
+  await page.getByRole('button',{name:/Café teste offline/}).dblclick();await page.getByRole('cell',{name:'Café teste offline',exact:true}).waitFor();
   await page.getByLabel('Buscar produto',{exact:true}).press('F2');await page.getByLabel('Valor em Dinheiro',{exact:true}).waitFor();
   await page.getByLabel('Valor em Dinheiro',{exact:true}).press('F2');await page.getByRole('heading',{name:'Venda feita com sucesso!!',exact:true}).waitFor();
   assert.equal(inspect('SELECT COUNT(*) AS n FROM sales').n,1);
