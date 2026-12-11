@@ -13,13 +13,16 @@ export interface CentralStoreSettings {
 
 export async function prepareCentralStore(pool: Pool, settings: CentralStoreSettings) {
   const store = await MysqlStore.shared(pool, { store_id: settings.storeId });
+  // The provider may close idle connections after 20 seconds. Migrations can
+  // take longer, so acquire the bootstrap connection only when DDL is done.
+  // migrate() owns the schema lock; the following lock serializes bootstrap.
+  await store.migrate();
   const connection = await tenantPool(pool, settings.storeId).getConnection();
   let locked = false;
   try {
     const [lock] = await connection.query<RowDataPacket[]>('SELECT GET_LOCK(?,30) AS acquired', ['vpx-central-' + settings.storeId]);
     if (Number(lock[0]?.acquired) !== 1) throw new Error('CENTRAL_STORE_BUSY');
     locked = true;
-    await store.migrate();
     await connection.beginTransaction();
     const [identity] = await connection.query<RowDataPacket[]>('SELECT store_id FROM instance_identity WHERE singleton=1 FOR UPDATE');
     if (!identity.length) await connection.execute('INSERT INTO instance_identity VALUES(1,?)', [settings.storeId]);
