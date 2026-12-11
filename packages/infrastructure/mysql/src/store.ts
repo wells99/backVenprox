@@ -8,12 +8,21 @@ import { mysqlMigrations } from '../../../../migrations/mysql/registry.js';
 import { PersistenceError, type DatabaseIdentity, type PersistenceRepositories } from '../../../application/src/persistence.js';
 import type { UnitOfWork } from '../../../application/src/ports.js';
 import { assertIdentity, assertUuid, checksum, maxSequence, translatePersistenceError, validateOperation, type Migration } from '../../persistence/src/shared.js';
+import { tenantPool } from './tenant-pool.js';
 
 type History = RowDataPacket & { version: number; checksum: string; state: string; step: number };
 export class MysqlStore {
   // Per-process diagnostics only; never an accounting/idempotency source.
   readonly metrics={commits:0,transaction_failures:0,deadlock_retries:0,lock_retries:0};
   private constructor(private readonly pool: Pool, readonly identity: DatabaseIdentity, readonly version: string) {}
+  static async shared(pool: Pool, identity: DatabaseIdentity) {
+    assertUuid(identity.store_id);
+    if (identity.device_id) throw new PersistenceError('IDENTITY_MISMATCH');
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT VERSION() AS version');
+    const version = String(rows[0]?.version);
+    if (!version.startsWith('8.4.') && !/^(?:11\.8|12\.3)\.\d+-MariaDB/.test(version)) throw new PersistenceError('SCHEMA_INCOMPATIBLE');
+    return new MysqlStore(tenantPool(pool, identity.store_id), identity, version);
+  }
   static async connect(options: ConnectionOptions, identity: DatabaseIdentity, connectionLimit=4) {
     if(!Number.isSafeInteger(connectionLimit)||connectionLimit<1||connectionLimit>4)throw new PersistenceError('INVALID_PERSISTED_VALUE');
     assertUuid(identity.store_id);
@@ -29,10 +38,10 @@ export class MysqlStore {
     } catch (error) { await pool.end(); throw translatePersistenceError(error); }
   }
   private async lock(connection: PoolConnection) {
-    const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(CONCAT('venprox-schema-',DATABASE()),3) AS acquired");
+    const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(CONCAT('venprox-schema-',LEFT(SHA2(DATABASE(),256),40)),3) AS acquired");
     if (Number(rows[0]?.acquired) !== 1) throw new PersistenceError('DATABASE_BUSY', true);
   }
-  private async unlock(connection: PoolConnection) { await connection.query("SELECT RELEASE_LOCK(CONCAT('venprox-schema-',DATABASE()))"); }
+  private async unlock(connection: PoolConnection) { await connection.query("SELECT RELEASE_LOCK(CONCAT('venprox-schema-',LEFT(SHA2(DATABASE(),256),40)))"); }
 
   async migrate(migrations: readonly Migration[] = mysqlMigrations, afterStep?: (version: number, step: number) => void, options: { existingOnly?: boolean } = {}) {
     const connection = await this.pool.getConnection();

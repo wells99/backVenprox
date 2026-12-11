@@ -14,7 +14,7 @@ export function validateTerminalSetup(value: unknown): { origin: string; storeId
 }
 
 // Called only by the trusted main process. The renderer never chooses paths or executable arguments.
-export async function provisionTerminal(options: { base: string; node: string; maintenance: string }, input: unknown) {
+export async function provisionTerminal(options: { base: string; node: string; maintenance: string; activate?: (deviceId: string) => Promise<void>; invitation?: string }, input: unknown) {
   const request = validateTerminalSetup(input), base = resolve(options.base), configDir = join(base,'config'), config = join(configDir,'local.env');
   await mkdir(configDir,{recursive:true,mode:0o700});
   const lock = await open(join(configDir,'setup.lock'),'wx',0o600);
@@ -29,12 +29,15 @@ export async function provisionTerminal(options: { base: string; node: string; m
       await writeFile(stateFile,JSON.stringify(state),{flag:'wx',mode:0o600});
     }
     if (state.origin !== request.origin || state.storeId !== request.storeId || !/^[a-f0-9-]{36}$/.test(state.deviceId)) throw new Error('SETUP_PENDING_MISMATCH');
+    if(options.activate)await options.activate(state.deviceId);
     const data = join(base,'data',state.deviceId), key = join(base,'keys','backup-'+state.deviceId+'.key');
     await mkdir(data,{recursive:true,mode:0o700});
     const env: NodeJS.ProcessEnv = { SYSTEMROOT:process.env.SYSTEMROOT, PATH:process.env.PATH, LOCALAPPDATA:process.env.LOCALAPPDATA, NODE_ENV:'production', LOG_LEVEL:'info', STORE_ID:state.storeId, DEVICE_ID:state.deviceId, AUTH_API_ORIGIN:state.origin, LOCAL_DATABASE_PATH:join(data,'terminal.db'), LOCAL_SYNC_ENABLED:'true', BACKUP_INTERVAL_HOURS:'24', RECOVERY_KEY_FILE:key, LOCAL_BACKUP_DIRECTORY:join(data,'backups'), LOCAL_RECOVERY_DIRECTORY:join(data,'recovery') };
     const run = (args: string[]) => promisify(execFile)(options.node,['--use-system-ca',options.maintenance,...args],{env,windowsHide:true,timeout:60000,maxBuffer:65536});
     if (!await access(key).then(() => true, () => false)) await run(['init-key']);
-    await run(['provision','--new-terminal']);
+    if(await access(env.LOCAL_DATABASE_PATH!).then(()=>true,()=>false))await run(['inspect']);
+    else await run(['provision','--new-terminal']);
+    if(options.invitation)await promisify(execFile)(options.node,['--use-system-ca',options.maintenance,'enroll'],{env:{...env,AUTH_SETUP_INVITATION:options.invitation},windowsHide:true,timeout:60000,maxBuffer:65536});
     const content = Object.entries(env).filter(([k]) => !['SYSTEMROOT','PATH','LOCALAPPDATA'].includes(k)).map(([k,v]) => `${k}=${JSON.stringify(v)}`).join('\n')+'\n';
     // Node's env parser preserves backslashes inside quotes. Use forward slashes for Windows paths.
     const portable = content.replaceAll('\\\\','/');
@@ -45,4 +48,24 @@ export async function provisionTerminal(options: { base: string; node: string; m
     await unlink(stateFile);
     return { configured:true, automaticSync:true };
   } finally { await lock.close(); await unlink(join(configDir,'setup.lock')); }
+}
+
+export function decodeInstallationCode(input: unknown) {
+  if(!input||typeof input!=='object'||Object.keys(input).join(',')!=='code'||!('code' in input)||typeof input.code!=='string'||input.code.length>2048||!/^VPX1\.[A-Za-z0-9_-]+$/.test(input.code))throw new Error('SETUP_CODE_INVALID');
+  const value:unknown=JSON.parse(Buffer.from(input.code.slice(5),'base64url').toString('utf8'));
+  if(!value||typeof value!=='object')throw new Error('SETUP_CODE_INVALID');
+  const code=value as Record<string,unknown>;
+  if(code.v!==1||typeof code.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(code.token)||Object.keys(code).some(key=>!['v','origin','storeId','token','kind'].includes(key))||code.kind!==undefined&&code.kind!=='invitation')throw new Error('SETUP_CODE_INVALID');
+  const setup=validateTerminalSetup({origin:code.origin,storeId:code.storeId});
+  return {...setup,token:code.token,invitation:code.kind==='invitation'};
+}
+
+export async function provisionFromCode(options: {base: string; node: string; maintenance: string}, input: unknown) {
+  const code=decodeInstallationCode(input);
+  return provisionTerminal({...options,...(code.invitation?{invitation:code.token}:{activate:async(deviceId:string)=>{
+    const response=await fetch(code.origin+'/api/installation/activate',{method:'POST',redirect:'error',headers:{'content-type':'application/json',origin:code.origin},body:JSON.stringify({store_id:code.storeId,token:code.token,installation_id:deviceId}),signal:AbortSignal.timeout(120000)});
+    if(!response.ok)throw new Error('SETUP_ACTIVATION_REJECTED');
+    const data:unknown=await response.json();
+    if(!data||typeof data!=='object'||!('ok'in data)||data.ok!==true||!('origin'in data)||data.origin!==code.origin||!('storeId'in data)||data.storeId!==code.storeId)throw new Error('SETUP_ACTIVATION_RESPONSE_INVALID');
+  }})},{origin:code.origin,storeId:code.storeId});
 }

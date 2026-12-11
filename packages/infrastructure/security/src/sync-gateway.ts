@@ -9,11 +9,11 @@ import type { SyncReceipt } from '../../../application/src/sync-ports.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
 import type { TSchema } from '../../../contracts/src/common.js';
 import { ReportAcceptedResponse } from '../../../contracts/src/reads.js';
-export function syncHttpClient(origin:string,signal?:AbortSignal){
+export function syncHttpClient(origin:string,signal?:AbortSignal,storeId?:string){
   const url=new URL(origin);if(url.origin!==origin||url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw new Error('INVALID_SYNC_ORIGIN');
   return async(path:string,device:PairedDevice,schema:TSchema,body?:unknown,session=false,headers:Record<string,string>={})=>{
     try{
-      const response=await fetch(`${origin}${path}`,{method:body===undefined?'GET':'POST',redirect:'error',headers:{'x-device-credential':device.device_credential,...(body===undefined?{}:{'content-type':'application/json'}),...(session&&device.session?{cookie:device.session.cookies,origin,'x-csrf-token':device.session.csrf}:{}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)});
+      const response=await fetch(`${origin}${path}`,{method:body===undefined?'GET':'POST',redirect:'error',headers:{...(storeId?{'x-venprox-store-id':storeId}:{}),'x-device-credential':device.device_credential,...(body===undefined?{}:{'content-type':'application/json'}),...(session&&device.session?{cookie:device.session.cookies,origin,'x-csrf-token':device.session.csrf}:{}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000)});
       if(response.headers.get('content-length')&&Number(response.headers.get('content-length'))>8*1024*1024)throw new Error('SYNC_RESPONSE_LIMIT');
       if(!response.body)throw new Error('SYNC_EMPTY_RESPONSE');const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
       for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>8*1024*1024){await reader.cancel();throw new Error('SYNC_RESPONSE_LIMIT');}chunks.push(next.value);}
@@ -24,8 +24,8 @@ export function syncHttpClient(origin:string,signal?:AbortSignal){
     }catch(error){if(error instanceof ApplicationError)throw error;throw new ApplicationError('SYNC_REMOTE_UNAVAILABLE','Servidor de sincronização indisponível.','unavailable',true);}
   };
 }
-export function syncGateway(origin:string,signal?:AbortSignal):SyncGateway{
-  const request=syncHttpClient(origin,signal);
+export function syncGateway(origin:string,signal?:AbortSignal,storeId?:string):SyncGateway{
+  const request=syncHttpClient(origin,signal,storeId);
   return {
     report:async(device,value)=>{await request('/api/v1/sync/status',device,ReportAcceptedResponse,value);},
     compatible:async(device)=>{const compatibility=await request('/api/v1/compatibility',device,CompatibilitySchema);const c=compatibility.data as {supported_protocol_versions:number[];minimum_app_version:string};if(!c.supported_protocol_versions.includes(1)||!/^0\.1\.[0-9]+$/.test(c.minimum_app_version)||c.minimum_app_version!=='0.1.0')throw new ApplicationError('SYNC_PROTOCOL_UPGRADE_REQUIRED','Protocolo ou aplicativo incompatível.','conflict');return (await request('/api/v1/sync/device-state',device,DeviceStateResponse)).data as Awaited<ReturnType<SyncGateway['compatible']>>;},

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { provisionTerminal, validateTerminalSetup } from '../packages/infrastructure/native/src/terminal-setup.js';
+import { provisionTerminal, validateTerminalSetup, decodeInstallationCode } from '../packages/infrastructure/native/src/terminal-setup.js';
 import { SqliteStore } from '../packages/infrastructure/sqlite/src/store.js';
 
 test('primeiro uso: valida origem e não aceita caminho, comando ou campos extras', () => {
@@ -32,4 +32,13 @@ test('provisiona terminal real, retoma falha com mesma identidade, sync ativa e 
     await assert.rejects(provisionTerminal(options,input));
     assert.equal(await readFile(join(base,'config/local.env'),'utf8'),text);
   } finally { await rm(base,{recursive:true,force:true}); }
+});
+
+
+test('código de instalação inclui somente central, loja e token; valida versão, destino e campos extras',()=>{
+  const value={v:1,origin:'https://central.example',storeId:randomUUID(),token:'T'.repeat(43)};
+  const encode=(data:object)=>({code:'VPX1.'+Buffer.from(JSON.stringify(data)).toString('base64url')});
+  assert.equal(decodeInstallationCode(encode(value)).storeId,value.storeId);
+  for(const change of [{v:2},{origin:'http://external.example'},{origin:'https://central.example/path'},{token:'short'},{path:'C:/other'},{kind:'admin'}])assert.throws(()=>decodeInstallationCode(encode({...value,...change})));
+  assert.throws(()=>decodeInstallationCode({...encode(value),path:'C:/other'}));
 });

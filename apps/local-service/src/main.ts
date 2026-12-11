@@ -79,11 +79,11 @@ try {
     cache=sqliteAuthCache(sqlite.store, windowsSecretProtector(`venprox-auth-v1:${config.identity!.store_id}:${config.identity!.device_id}`));
     localAuth = new LocalAuthService({ storeId: config.identity!.store_id, deviceId: config.identity!.device_id,
       cache,
-      gateway: identityGateway(process.env.AUTH_API_ORIGIN), crypto: createAuthCrypto(ephemeral.privateKey,ephemeral.fingerprintKey), clock: systemClock,
+      gateway: identityGateway(process.env.AUTH_API_ORIGIN,config.identity!.store_id), crypto: createAuthCrypto(ephemeral.privateKey,ephemeral.fingerprintKey), clock: systemClock,
       sessionHours:async()=>{const terminal=await business!.unitOfWork.run(tx=>tx.business.terminalSettings(config.identity!.device_id));return terminal.session_hours??1;} });
   }
-  const coordinator=localSync&&cache&&process.env.AUTH_API_ORIGIN&&'store'in sqlite&&sqlite.store instanceof SqliteStore?new SyncCoordinator({...localSync.deps,schemaVersion:sqlite.store.status().schema_version,unitOfWork:sqliteCoordinatorUnitOfWork(sqlite.store),gateway:syncGateway(process.env.AUTH_API_ORIGIN,network.signal),device:()=>cache!.device(),proof:(id)=>cache!.proof!(id)}):undefined;
-  const request=process.env.AUTH_API_ORIGIN?syncHttpClient(process.env.AUTH_API_ORIGIN,network.signal):undefined;
+  const coordinator=localSync&&cache&&process.env.AUTH_API_ORIGIN&&'store'in sqlite&&sqlite.store instanceof SqliteStore?new SyncCoordinator({...localSync.deps,schemaVersion:sqlite.store.status().schema_version,unitOfWork:sqliteCoordinatorUnitOfWork(sqlite.store),gateway:syncGateway(process.env.AUTH_API_ORIGIN,network.signal,config.identity!.store_id),device:()=>cache!.device(),proof:(id)=>cache!.proof!(id)}):undefined;
+  const request=process.env.AUTH_API_ORIGIN?syncHttpClient(process.env.AUTH_API_ORIGIN,network.signal,config.identity!.store_id):undefined;
   const resolutions=coordinator&&request?new LocalSyncResolutionService(coordinator,async(device,id,command)=>(await request('/api/v1/admin/sync-resolutions',device,ResolutionResponse,command,true,{'idempotency-key':id})).data as ResolutionResult):undefined;
   if(coordinator)await coordinator.deps.unitOfWork.run((tx)=>tx.replica.state(config.syncEnabled?'starting':'disabled',null,systemClock.now().toISOString(),config.syncEnabled));
   const synchronization=config.syncEnabled&&coordinator?syncLoop(()=>coordinator.cycle(),config.syncPollMs,()=>logger.warn({event:'sync_cycle_unavailable'},'Ciclo de sincronização interrompido; pendências preservadas.')):undefined;

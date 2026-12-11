@@ -7,7 +7,7 @@ import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import {appendFileSync,mkdirSync} from 'node:fs';
-import { provisionTerminal } from '../../../packages/infrastructure/native/src/terminal-setup.js';
+import { provisionTerminal, provisionFromCode } from '../../../packages/infrastructure/native/src/terminal-setup.js';
 import { ReceiptJournal, receiptText, type ReceiptProfile } from '../../../packages/infrastructure/native/src/receipt-journal.js';
 import { receiptCommands, ReceiptPreviewResponse, ReceiptJobResponse } from '../../../packages/contracts/src/receipts.js';
 import { Value } from 'typebox/value';
@@ -49,8 +49,8 @@ async function start(){try{
   ipcMain.handle('venprox:setup',async(event,value:unknown)=>{
    if(event.sender.id!==setup.webContents.id||event.senderFrame!==event.sender.mainFrame||event.senderFrame?.url!==entry||configuring)return {ok:false,message:'Solicitação inválida ou preparação em andamento.'};
    configuring=true;
-   try{await provisionTerminal({base:resolve(process.env.LOCALAPPDATA??app.getPath('appData'),'Venprox'),node,maintenance:resolve('dist/apps/maintenance/src/main.js')},value);if(process.env.VENPROX_QA_HIDDEN!=='true')setTimeout(()=>{app.releaseSingleInstanceLock();app.relaunch();app.exit(0);},500);return {ok:true};}
-   catch{return {ok:false,message:'Confira o endereço HTTPS e o UUID da loja. Uma preparação interrompida só pode continuar com os mesmos dados. Se já existe configuração ou o erro persistir, procure suporte; os arquivos foram preservados.'};}
+   try{const prepare=value&&typeof value==='object'&&'code'in value?provisionFromCode:provisionTerminal;await prepare({base:resolve(process.env.LOCALAPPDATA??app.getPath('appData'),'Venprox'),node,maintenance:resolve('dist/apps/maintenance/src/main.js')},value);if(process.env.VENPROX_QA_HIDDEN!=='true')setTimeout(()=>{app.releaseSingleInstanceLock();app.relaunch();app.exit(0);},500);return {ok:true};}
+   catch{return {ok:false,message:'Confira o código de ativação e a conexão com a internet. Uma preparação interrompida só pode continuar com os mesmos dados. Se já existe configuração ou o erro persistir, procure suporte; os arquivos foram preservados.'};}
    finally{configuring=false;}
   });
   await setup.loadURL(entry);setup.on('closed',()=>app.quit());return;
