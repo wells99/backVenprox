@@ -42,7 +42,10 @@ export class SyncService {
       let signed;try{signed=this.deps.verifyOriginSignature(e.origin_authorization.signature??'');}catch{throw new SyncRejection('quarantined','ORIGIN_SIGNATURE_INVALID');}
       const grant=evidence.grant;if(this.deps.hashValue(signed)!==this.deps.hashValue(c)||!grant||grant.user_id!==c.user_id||grant.device_id!==e.device_id||grant.permissions_version!==c.permissions_version||grant.issued_at!==c.authorized_at||grant.expires_at!==c.expires_at||grant.revoked_at!==null&&Date.parse(grant.revoked_at)<=time)throw new SyncRejection('quarantined','ORIGIN_AUTHORIZATION_UNPROVEN');return;
     }
-    const knownWindow=evidence.authorizations.some((a)=>a.permissions_version===c.permissions_version&&Date.parse(a.occurred_at)<=start+1000&&end<=Date.parse(a.occurred_at)+86401000);
+    // Login auditing can finish seconds after the context is issued (notably when
+    // provisioning the first terminal). Prove that login preceded the operation,
+    // rather than assuming its database writes finished within one second.
+    const knownWindow=evidence.authorizations.some((a)=>a.permissions_version===c.permissions_version&&Date.parse(a.occurred_at)<=time&&end<=Date.parse(a.occurred_at)+86401000);
     if(e.origin_authorization.signature!==null||evidence.session_user_id!==c.user_id||evidence.user_version!==c.permissions_version||!evidence.session_expires||end>Date.parse(evidence.session_expires)||evidence.session_revoked_at!==null&&Date.parse(evidence.session_revoked_at)<=time||!knownWindow||this.deps.hashValue([...c.permissions].sort())!==this.deps.hashValue([...evidence.permissions].sort()))throw new SyncRejection('quarantined','ORIGIN_AUTHORIZATION_UNPROVEN');
   }
   private async receive(credential:string,e:SyncEnvelope):Promise<SyncReceipt>{return this.run(credential,async(tx,device)=>{
