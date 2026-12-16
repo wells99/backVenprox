@@ -2,6 +2,7 @@ import type { AuthorizedContext } from '../../domain/src/authorization.js';
 import type { Clock } from './ports.js';
 import type { AuthCrypto } from './auth-ports.js';
 import { ApplicationError } from './application-error.js';
+import { defaultTerminalSessionHours } from '../../domain/src/terminal-session.js';
 
 export interface PairedDevice { device_id: string; store_id: string; code: string; device_credential: string; grant_public_key: string; offline_enabled?: boolean; session?: { cookies: string; csrf: string } }
 export interface LocalGrant { user_id: string; login_key: string; password_hash: string; authorization: string }
@@ -30,7 +31,7 @@ export class LocalAuthService {
     return this.options.gateway.changeInitialPassword(login,password,newPassword);
   }
   private async sessionHours() {
-    const hours = await this.options.sessionHours?.() ?? 1;
+    const hours = await this.options.sessionHours?.() ?? defaultTerminalSessionHours;
     if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new ApplicationError('INVALID_SESSION_DURATION','Escolha de 1 a 24 horas.','content');
     return hours;
   }
@@ -119,6 +120,7 @@ export class LocalAuthService {
     this.current = { context, login, sessionExpiresAt }; return { context, session_expires_at: sessionExpiresAt };
   }
   async getContext() {
+    if (this.current?.context.authorization_origin === 'offline' && this.current.context.expires_at <= this.now()) throw new ApplicationError('OFFLINE_AUTHORIZATION_EXPIRED','É necessário renovar a autorização online.','unauthenticated');
     if (!this.current || this.current.sessionExpiresAt <= this.now() || this.current.context.expires_at <= this.now()) throw new ApplicationError('AUTHENTICATION_REQUIRED', 'Autenticação necessária.', 'unauthenticated');
     const seen = await this.options.cache.lastSeen(this.current.login);
     if (seen && this.now() < seen) throw new ApplicationError('CLOCK_ROLLBACK_DETECTED', 'Confira o relógio do terminal.', 'forbidden');

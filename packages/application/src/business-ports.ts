@@ -21,6 +21,12 @@ export type Entity=Category|Product|Customer;
 export type CatalogSort = 'name_asc'|'name_desc'|'price_asc'|'price_desc';
 export interface PageQuery {q?:string;code_q?:string;after?:string;limit:number;active?:boolean;sort?:CatalogSort;category_id?:string|null}
 export interface Proposal {intention_id:string;store_id:string;entity_type:EntityKind|'settings';entity_id:string;base_version:number;status:'pending'|'conflict';base_json:string;proposal_json:string;actor_id:string}
+export interface SettingsRequest {
+  intention_id:string;base_version:number;requested_policy:StockPolicy|null;
+  state:'awaiting_send'|'awaiting_confirmation'|'confirmed'|'rejected'|'conflict'|'unknown';
+  delivery_state:string;device_seq:string|null;code:string|null;resolution_id:string|null;
+}
+export interface SettingsRequests {items:SettingsRequest[];has_more:boolean}
 export interface Intention {intention_id:string;store_id:string;actor_id:string;command_hash:string;result_json:string}
 export interface StockBalance {store_id:string;product_id:string;quantity_milli:number;version:number}
 export interface StockMovement {id:string;store_id:string;product_id:string;device_id:string;operator_id:string;kind:'entry'|'opening'|'adjustment'|'sale'|'reversal';origin_id:string;item_id:string;delta_milli:number;before_milli:number;after_milli:number;unit:Unit;unit_cost_cents:number|null;reason:string;occurred_at:string;authorization_context:string}
@@ -34,6 +40,7 @@ export interface BusinessRepository extends CashRepository, SalesRepository, Rev
   reminderOccurrence(id:string):Promise<ReminderOccurrence|undefined>;reminderOccurrences(ruleId?:string):Promise<ReminderOccurrence[]>;saveReminderOccurrence(value:ReminderOccurrence):Promise<void>;
   page(kind:EntityKind,query:PageQuery):Promise<Entity[]>;
   settings():Promise<StoreSettings>;saveSettings(value:StoreSettings):Promise<void>;
+  settingsRequests?():Promise<SettingsRequests>;
   terminalSettings(deviceId:string):Promise<TerminalSettings>;saveTerminalSettings(value:TerminalSettings):Promise<void>;
   intention(id:string):Promise<Intention|undefined>;saveIntention(value:Intention):Promise<void>;
   proposal(id:string):Promise<Proposal|undefined>;saveProposal(value:Proposal):Promise<void>;proposals(kind?:EntityKind|'settings'):Promise<Proposal[]>;

@@ -82,11 +82,11 @@ test('fiado SQLite: rollback após caixa/livro/outbox e migração 18 → 19 pre
     assert.ok(old.store instanceof SqliteStore);const session={id:randomUUID()};
     old.store.database.prepare('INSERT INTO cash_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(session.id,old.identity.store_id,old.identity.device_id,old.context.user_id,'2026-11-25T12:00:00.000Z','2026-11-25','UTC',100,'open',1,old.identity.device_id);
     old.store.database.prepare('INSERT INTO cash_movements VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),old.identity.store_id,session.id,old.identity.device_id,old.context.user_id,randomUUID(),session.id,session.id,'opening','cash',100,'Abertura','2026-11-25T12:00:00.000Z');
-    const saved=await old.rows('cash_movements');await old.store.migrate();assert.equal(old.store.status().schema_version,19);
+    const saved=await old.rows('cash_movements');await old.store.migrate();assert.equal(old.store.status().schema_version,20);
     assert.deepEqual(await old.rows('cash_movements'),saved);assert.equal((await old.cash.current(old.context)).session!.id,session.id);
     assert.equal(old.store.database.pragma('integrity_check',{simple:true}),'ok');assert.deepEqual(old.store.database.pragma('foreign_key_check'),[]);
     assert.ok((await readdir(old.directory)).some(name=>name.includes('before-migration')));
-    assert.equal(sqliteMigrations.at(-1)!.version,19);
+    assert.equal(sqliteMigrations.at(-1)!.version,20);
   }finally{await old.close();}
 });
 

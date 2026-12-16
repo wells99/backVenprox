@@ -11,9 +11,21 @@ export function cashRepository(sql:BusinessSql,storeId:string):CashRepository {
     cashSession:async(id)=>(await rows<CashSession>('cash_sessions','AND id=?',[id]))[0],
     currentCash:async(device)=>(await rows<CashSession>('cash_sessions',"AND device_id=? AND status='open'",[device]))[0],
     cashSessions:(q)=>rows<CashSession>('cash_sessions',`${q.device_id?'AND device_id=? ':''}${q.after?'AND id>? ':''}ORDER BY id LIMIT ?`,[...(q.device_id?[q.device_id]:[]),...(q.after?[q.after]:[]),q.limit+1]),
+    cashHistoryTotals:async(ids)=>{
+      sql.active();if(!ids.length)return {};
+      const records=await sql.all(`SELECT c.id,cl.closed_at,CAST(COALESCE(SUM(s.total_cents),0) AS CHAR) AS gross_sales_cents,COUNT(s.id) AS sale_count
+        FROM cash_sessions c LEFT JOIN cash_closures cl ON cl.store_id=c.store_id AND cl.session_id=c.id
+        LEFT JOIN sales s ON s.store_id=c.store_id AND s.session_id=c.id AND NOT EXISTS(SELECT 1 FROM credit_entries e WHERE e.store_id=s.store_id AND e.id=s.id)
+        WHERE c.store_id=? AND c.id IN (${ids.map(()=>'?').join(',')}) GROUP BY c.id,cl.closed_at`,[storeId,...ids]);
+      return Object.fromEntries(records.map(row=>{
+        const gross=Number(row.gross_sales_cents),count=Number(row.sale_count);
+        if(!Number.isSafeInteger(gross)||gross<0||!Number.isSafeInteger(count)||count<0)throw new ApplicationError('CASH_TOTAL_OUT_OF_RANGE','Total de vendas fora da faixa.','content');
+        return [String(row.id),{gross_sales_cents:gross,sale_count:count,closed_at:row.closed_at===null?null:String(row.closed_at)}];
+      }));
+    },
     insertCashSession:(value)=>insert('cash_sessions',{...value,open_device:value.status==='open'?value.device_id:null} as CashSession),
     bumpCashSession:async(id)=>{sql.active();await sql.run('UPDATE cash_sessions SET version=version+1 WHERE store_id=? AND id=?',[storeId,id]);},
-    cashMovements:(id,q)=>rows<CashMovement>('cash_movements',`AND session_id=? ${q.after?'AND id>? ':''}${q.origin_id?'AND origin_id=? ':''}${q.kind?'AND kind=? ':''}${q.method?'AND method=? ':''}ORDER BY id LIMIT ?`,[id,...(q.after?[q.after]:[]),...(q.origin_id?[q.origin_id]:[]),...(q.kind?[q.kind]:[]),...(q.method?[q.method]:[]),q.limit+1]),
+    cashMovements:(id,q)=>rows<CashMovement>('cash_movements',`AND session_id=? ${q.order==='recent'?(q.recent_after?'AND (occurred_at<? OR (occurred_at=? AND id<?)) ':''):(q.after?'AND id>? ':'')}${q.origin_id?'AND origin_id=? ':''}${q.kind?'AND kind=? ':''}${q.method?'AND method=? ':''}ORDER BY ${q.order==='recent'?'occurred_at DESC,id DESC':'id'} LIMIT ?`,[id,...(q.order==='recent'?(q.recent_after?[q.recent_after.at,q.recent_after.at,q.recent_after.id]:[]):(q.after?[q.after]:[])),...(q.origin_id?[q.origin_id]:[]),...(q.kind?[q.kind]:[]),...(q.method?[q.method]:[]),q.limit+1]),
     appendCashMovement:(value)=>insert('cash_movements',value),
     cashTotals:async(id)=>{
       sql.active();const totals={cash:0n,credit:0n,debit:0n,pix:0n};

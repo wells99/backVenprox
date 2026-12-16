@@ -18,9 +18,16 @@ function FileDigest([string]$path) { $stream=[IO.File]::OpenRead($path); $hash=[
 function ConfigDigest { if(Test-Path -LiteralPath $realConfig){return (FileDigest $realConfig)};return 'ABSENT' }
 $before=ConfigDigest
 try {
+ Push-Location $root
+ try { & node scripts/test-running-update.mjs prepare $installation; if($LASTEXITCODE -ne 0){throw 'Updater fixture preparation failed'} } finally { Pop-Location }
  foreach($iteration in 1..2){
+  if($iteration -eq 2){
+   Push-Location $root
+   try { & node scripts/test-running-update.mjs reinstall $installation $installer.file (Join-Path $temporary 'install-2.log'); if($LASTEXITCODE -ne 0){throw 'Running updater regression failed'} } finally { Pop-Location }
+  }else{
   $process=Start-Process -FilePath $installer.file -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/VenproxIsolatedQA=1','/TASKS=""',('/DIR="'+$installation+'"'),('/LOG="'+(Join-Path $temporary ('install-'+$iteration+'.log'))+'"')) -WindowStyle Hidden -PassThru -Wait
   if($process.ExitCode -ne 0){throw 'Inno installation failed'}
+  }
   $manifest=Get-Content -LiteralPath (Join-Path $installation ($bundle.build_id+'\distribution.json')) -Raw | ConvertFrom-Json
   foreach($file in $manifest.files){
    $path=Join-Path $installation ($bundle.build_id+'\'+$file.path)
@@ -44,7 +51,7 @@ try {
  $process=Start-Process -FilePath $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -WindowStyle Hidden -PassThru -Wait
  if($process.ExitCode -ne 0){throw 'Uninstall failed'}
  if((ConfigDigest) -ne $before -or (RegistrationSnapshot) -ne $registrationBefore -or -not (Test-Path -LiteralPath $sentinel)){throw 'Data preservation failed'}
- @{build_id=$bundle.build_id;installer=$installer.file;install=$true;reinstall=$true;installed_hashes_verified=$true;installed_first_use_and_restart=$true;installed_offline_experience=$true;existing_registration_preserved=$true;existing_configuration_preserved=$true;uninstall=$true;external_sentinel_preserved=$true;real_shortcuts_created=$false} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'artifacts\installer-test-proof.json') -Encoding utf8
+ @{build_id=$bundle.build_id;installer=$installer.file;install=$true;reinstall=$true;stale_owner_archived=$true;running_old_app_closed_normally=$true;installed_hashes_verified=$true;installed_first_use_and_restart=$true;installed_offline_experience=$true;existing_registration_preserved=$true;existing_configuration_preserved=$true;uninstall=$true;external_sentinel_preserved=$true;real_shortcuts_created=$false} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'artifacts\installer-test-proof.json') -Encoding utf8
  Write-Output 'Inno install/reinstall/uninstall passed. Installed hashes and existing configuration preserved.'
 } finally {
  $resolved=[IO.Path]::GetFullPath($temporary)

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { AuthService } from '../packages/application/src/auth-service.js';
 import type { AuthDevice, AuthRepository, AuthTransaction, AuthUser, Installation, AuthSession } from '../packages/application/src/auth-ports.js';
 import { ApplicationError } from '../packages/application/src/application-error.js';
+import Fastify from 'fastify';
+import { registerAuthRoutes } from '../apps/api/src/routes/auth.js';
 
 function fixture(role: AuthUser['role'] = 'admin') {
   const storeId=randomUUID(),userId=randomUUID(),devices=new Map<string,AuthDevice>(),sessions=new Map<string,AuthSession>(),audits:string[]=[];
@@ -57,4 +59,28 @@ test('login dura de 1 a 24 horas; renovar tokens não estende o prazo absoluto',
   f.advance(1800001);
   await assert.rejects(f.service.authenticate(refreshed.access),(error:unknown)=>error instanceof ApplicationError&&error.code==='AUTHENTICATION_REQUIRED');
   await assert.rejects(f.service.refresh(refreshed.refresh,refreshed.csrf),(error:unknown)=>error instanceof ApplicationError&&error.code==='AUTHENTICATION_REQUIRED');
+});
+
+test('API mantém web em 1 hora e aceita 24 horas explícitas do Windows com cookie correspondente',async()=>{
+  const f=fixture(),app=Fastify({ajv:{customOptions:{keywords:['example']}}});
+  try{
+    await registerAuthRoutes(app,{service:f.service,origin:'http://localhost',secureCookies:false});
+    for(const hours of [undefined,24,1]){
+      const response=await app.inject({method:'POST',url:'/api/v1/auth/login',headers:{origin:'http://localhost'},payload:{login:'owner',password:'secret',...(hours===undefined?{}:{session_hours:hours})}});
+      assert.equal(response.statusCode,200,response.body);
+      const context=response.json().data.context;
+      assert.equal(Date.parse(context.expires_at)-Date.parse(context.authorized_at),(hours??1)*3600000);
+      assert.ok(response.cookies.some(c=>c.name==='venprox_access'&&Number(c.maxAge)===(hours??1)*3600));
+    }
+  }finally{await app.close();}
+});
+
+test('sessão de 24 horas preserva vencimento ao renovar e respeita logout',async()=>{
+  const f=fixture(),login=await f.service.login('owner','secret','test',undefined,24);
+  f.advance(86400000-1);const renewed=await f.service.refresh(login.refresh,login.csrf);
+  assert.equal(renewed.context.expires_at,login.context.expires_at);
+  await f.service.authenticate(renewed.access);f.advance(1);
+  for(const action of [()=>f.service.authenticate(renewed.access),()=>f.service.refresh(renewed.refresh,renewed.csrf)])await assert.rejects(action,(e:unknown)=>e instanceof ApplicationError&&e.code==='AUTHENTICATION_REQUIRED');
+  const next=await f.service.login('owner','secret','test',undefined,24);await f.service.logout(next.access);
+  await assert.rejects(f.service.authenticate(next.access),(e:unknown)=>e instanceof ApplicationError&&e.code==='AUTHENTICATION_REQUIRED');
 });

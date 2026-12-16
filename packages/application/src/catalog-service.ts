@@ -132,7 +132,7 @@ export class CatalogService extends BusinessBase {
   }
   async settings(context:BusinessContext){this.authorize(context,'catalog.read');return this.transaction(async(tx)=>{
     const {store_id:_store,...store}=await tx.business.settings();
-    return {store,...(this.deps.local?{terminal:await tx.business.terminalSettings(this.deps.deviceId)}:{}),scope:this.scope()};
+    return {store,...(this.deps.local?{terminal:await tx.business.terminalSettings(this.deps.deviceId),...(tx.business.settingsRequests?{requests:await tx.business.settingsRequests()}:{} )}:{}),scope:this.scope()};
   });}
   async changeSettings(context:BusinessContext,intention:string,version:number,patch:SettingsPatch){
     this.authorize(context,'settings.manage');this.writesAllowed();
@@ -142,6 +142,7 @@ export class CatalogService extends BusinessBase {
     return this.transaction(async(tx)=>{
       const result=await this.replay(tx,context,intention,{kind:'settings.change',version,patch},async()=>{
         const base=await tx.business.settings();if(base.version!==version&&!this.deps.local)throw versionConflict(base.version,version);
+        if(this.deps.local&&(await tx.business.proposals('settings')).some(item=>item.entity_id===base.id))throw businessConflict('SETTINGS_PROPOSAL_PENDING','Há uma solicitação de configuração pendente. Conclua ou revise a existente antes de criar outra.');
         const value={...base,...patch,version:version+1};
         if(this.deps.local)return this.propose(tx,context,intention,'settings',base.id,base,value,version);
         await tx.business.saveSettings(value);await this.event(tx,context,intention,'settings.updated.v1',{base_version:version,settings:value});return value;

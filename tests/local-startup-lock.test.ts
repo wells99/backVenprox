@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {fork,spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {SqliteStore} from '../packages/infrastructure/sqlite/src/store.js';
+async function fixture(){const directory=await mkdtemp(join(tmpdir(),'venprox-startup-lock-')),path=join(directory,'terminal.db'),identity={store_id:randomUUID(),device_id:randomUUID()};const store=SqliteStore.open(path,identity,true);try{await store.migrate();await store.provisionIdentity();}finally{await store.close();}const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>! /^(MYSQL_|AUTH_|LOCAL_|VENPROX_|ELECTRON_)/.test(key)));return {directory,path,identity,launch(){return fork(resolve('dist/apps/local-service/src/main.js'),[],{execArgv:[],windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],env:{...env,NODE_ENV:'test',LOG_LEVEL:'info',LOCAL_DATABASE_PATH:path,STORE_ID:identity.store_id,DEVICE_ID:identity.device_id,LOCAL_SYNC_ENABLED:'false'}});},async close(){await rm(directory,{recursive:true,force:true});}};}
+test('local startup exposes DATABASE_BUSY immediately and leaves a stale marker unchanged',async()=>{const f=await fixture();let child;try{const previous=spawn(process.execPath,['-e','process.exit(0)'],{windowsHide:true,stdio:'ignore'});await once(previous,'exit');const marker=String(previous.pid);await writeFile(f.path+'.owner.lock',marker);child=f.launch();const stopped=once(child,'exit');const [message]=await once(child,'message',{signal:AbortSignal.timeout(10000)});assert.deepEqual(message,{type:'startup.failed',code:'DATABASE_BUSY'});assert.equal((await stopped)[0],1);assert.equal(await readFile(f.path+'.owner.lock','utf8'),marker);}finally{if(child?.exitCode===null&&!child.signalCode){const done=once(child,'exit');child.kill();await done;}await f.close();}});
+test('parent disconnect before startup listeners cannot leave an orphan database writer',async()=>{const f=await fixture();const child=f.launch(),stopped=once(child,'exit',{signal:AbortSignal.timeout(10000)});let output='';child.stdout?.on('data',value=>output+=String(value));child.stderr?.on('data',value=>output+=String(value));try{child.disconnect();assert.equal((await stopped)[0],0,output);assert.equal(existsSync(f.path+'.owner.lock'),false);const reopened=SqliteStore.open(f.path,f.identity);try{reopened.assertReady();}finally{await reopened.close();}}finally{if(child.exitCode===null&&!child.signalCode){const done=once(child,'exit');child.kill();await done;}await f.close();}});

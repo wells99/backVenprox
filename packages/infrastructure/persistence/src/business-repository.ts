@@ -1,5 +1,6 @@
 import { creditRepository } from './credit-repository.js';
 import { createHash } from 'node:crypto';
+import { defaultTerminalSessionHours } from '../../../domain/src/terminal-session.js';
 import type { BusinessRepository, BillReminder, ReminderOccurrence, Category, Customer, Entity, EntityKind, Intention, PageQuery, Product, Proposal, StockBalance, StockMovement, StoreSettings, TerminalSettings } from '../../../application/src/business-ports.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
 import { cashRepository } from './cash-repository.js';
@@ -95,7 +96,7 @@ export function businessRepository(sql:BusinessSql,storeId:string):BusinessRepos
     },saveSettings:(value)=>save('store_settings',value,['store_id','id']),
     terminalSettings:async(deviceId)=>{
       let value=await one<TerminalSettings>('terminal_settings','AND device_id=?',[deviceId]);
-      if(!value){await sql.run('INSERT INTO terminal_settings(store_id,device_id) VALUES(?,?)',[storeId,deviceId]);value=(await one<TerminalSettings>('terminal_settings','AND device_id=?',[deviceId]))!;}return value;
+      if(!value){await sql.run('INSERT INTO terminal_settings(store_id,device_id,session_hours) VALUES(?,?,?)',[storeId,deviceId,defaultTerminalSessionHours]);value=(await one<TerminalSettings>('terminal_settings','AND device_id=?',[deviceId]))!;}return value;
     },saveTerminalSettings:(value)=>save('terminal_settings',value,['store_id','device_id']),
     intention:(id)=>one<Intention>('catalog_intentions','AND intention_id=?',[id]),saveIntention:(value)=>save('catalog_intentions',value,['store_id','intention_id']),
     proposal:(id)=>one<Proposal>('catalog_proposals','AND intention_id=?',[id]),saveProposal:(value)=>save('catalog_proposals',value,['store_id','intention_id']),

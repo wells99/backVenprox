@@ -1,4 +1,5 @@
 import { Value } from 'typebox/value';
+import { defaultTerminalSessionHours } from '../../../domain/src/terminal-session.js';
 import { AuthResponse, EnrollmentResponse, OfflineGrantResponse } from '../../../contracts/src/auth.js';
 import type { PairedDevice, RemoteIdentityGateway } from '../../../application/src/local-auth.js';
 import { ApplicationError } from '../../../application/src/application-error.js';
@@ -42,7 +43,7 @@ export function identityGateway(origin: string, storeId?: string): RemoteIdentit
       if (!Value.Check(EnrollmentResponse,result.data)) throw new ApplicationError('REMOTE_CONTRACT_INVALID','Resposta de pareamento inválida.','unavailable');
       return { ...result.data.data, offline_enabled: false };
     },
-    login: async (login, password, device, deviceId,sessionHours=1) => {
+    login: async (login, password, device, deviceId,sessionHours=defaultTerminalSessionHours) => {
       const result = await request('/api/v1/auth/login',{login,password,session_hours:sessionHours,...(device?{}:{device_id:deviceId})});
       if (!Value.Check(AuthResponse,result.data)) throw new ApplicationError('REMOTE_CONTRACT_INVALID','Resposta de autenticação inválida.','unavailable');
       const cookies = result.response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]!).join('; ');

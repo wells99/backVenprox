@@ -4,6 +4,7 @@ export function syncRepository(sql:BusinessSql,storeId:string):SyncRepository {
   async function one<T>(table:string,predicate:string,values:unknown[]):Promise<T|undefined>{sql.active();return (await sql.all(`SELECT * FROM ${table} WHERE store_id=? ${predicate}`,[storeId,...values]))[0] as T|undefined;}
   async function insert(table:string,value:Record<string,unknown>){sql.active();const keys=Object.keys(value);await sql.run(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`,Object.values(value));}
   return {
+    recoveryHistory:async(device,after,limit)=>(await sql.all('SELECT * FROM server_inbox WHERE store_id=? AND device_id=? AND device_seq>? ORDER BY device_seq LIMIT ?',[storeId,device,after,limit])).map(row=>({...row,device_seq:String(row.device_seq)})) as unknown as SyncInbox[],
     device:async(hash)=>{const row=await one<SyncDevice>('auth_devices','AND credential_hash=?',[hash]);return row?{id:row.id,code:row.code,active:Number(row.active)===1}:undefined;},
     frontier:async(device)=>String((await one<{received_seq:string}>('server_device_state','AND device_id=?',[device]))?.received_seq??'0'),
     advance:async(device,seq)=>{const row=await one('server_device_state','AND device_id=?',[device]);if(row)await sql.run('UPDATE server_device_state SET received_seq=? WHERE store_id=? AND device_id=?',[seq,storeId,device]);else await insert('server_device_state',{store_id:storeId,device_id:device,received_seq:seq});},

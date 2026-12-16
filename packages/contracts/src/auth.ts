@@ -23,6 +23,8 @@ export const UpdateUserBody = Type.Object({ operation_id: UuidSchema, expected_v
   name: Type.Optional(InputName), role: Type.Optional(Role), active: Type.Optional(Type.Boolean()), password: Type.Optional(PasswordSchema) }, closed);
 export const EnrollBody = Type.Object({ invitation_token: Token, device_id: UuidSchema }, closed);
 export const VersionBody = Type.Object({ operation_id: UuidSchema, expected_version: Type.Integer({ minimum: 1 }) }, closed);
+export const RecoverDeviceBody=Type.Object({operation_id:UuidSchema,expected_version:Type.Integer({minimum:1}),device_credential:Type.String({pattern:'^[A-Za-z0-9_-]{43}$',writeOnly:true}),copy_id:UuidSchema},closed);
+export const RecoverDeviceResponse=successSchema(Type.Object({device_id:UuidSchema,store_id:UuidSchema,code:Type.String(),version:Type.Integer({minimum:1}),grant_public_key:Type.String(),recovered_at:Type.String({format:'date-time'})},closed));
 export const IdParams = Type.Object({ id: UuidSchema }, closed);
 export const EmptyBody = Empty;
 export const EnrollmentData = Type.Object({ device_id: UuidSchema, store_id: UuidSchema, code: Type.String(), device_credential: Token, grant_public_key: Type.String() }, closed);

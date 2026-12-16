@@ -8,6 +8,7 @@ export interface SyncInbox {operation_id:string;store_id:string;device_id:string
 export interface SyncDevice {id:string;code:string;active:boolean}
 export interface OriginEvidence {user_version:number|null;permissions:string[];session_user_id:string|null;session_expires:string|null;session_revoked_at:string|null;authorizations:{occurred_at:string;permissions_version:number}[];grant:{user_id:string;device_id:string;permissions_version:number;issued_at:string;expires_at:string;revoked_at:string|null}|null}
 export interface SyncRepository {
+  recoveryHistory(deviceId:string,after:string,limit:number):Promise<SyncInbox[]>;
   device(credentialHash:string):Promise<SyncDevice|undefined>;frontier(deviceId:string):Promise<string>;advance(deviceId:string,sequence:string):Promise<void>;
   inbox(id:string):Promise<SyncInbox|undefined>;inboxSequence(deviceId:string,sequence:string):Promise<SyncInbox|undefined>;insertInbox(value:SyncInbox):Promise<void>;finishInbox(id:string,status:SyncInbox['state'],receipt:string):Promise<void>;
   incident(id:string,envelope:SyncEnvelope,receipt:SyncReceipt):Promise<void>;originEvidence(context:AuthorizedContext):Promise<OriginEvidence>;

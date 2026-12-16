@@ -61,7 +61,7 @@ export function mysqlAuthRepository(connection: Pick<Connection,'query'|'execute
       return Array.isArray(allowed) ? allowed.filter((permission): permission is Permission => rolePermissions[role].includes(permission as Permission)) : [];
     },
     saveGrant: (value: AuthGrant) => save('auth_grants', value, ['id','store_id']),
-    revokeGrants: async (userId, deviceId, at) => { active(); await connection.execute(`UPDATE auth_grants SET revoked_at=? WHERE store_id=? ${userId ? 'AND user_id=?' : 'AND device_id=?'}`, [at, storeId, userId ?? deviceId]); },
+    revokeGrants: async (userId, deviceId, at) => { active(); await connection.execute(`UPDATE auth_grants SET revoked_at=? WHERE store_id=? AND revoked_at IS NULL ${userId ? 'AND user_id=?' : 'AND device_id=?'}`, [at, storeId, userId ?? deviceId]); },
     replay: (id) => one<AuthReplay>('auth_replays','AND operation_id=?',[id]), saveReplay: (value) => save('auth_replays', value, ['operation_id','store_id']),
   };
 }

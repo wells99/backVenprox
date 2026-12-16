@@ -142,7 +142,7 @@ test('login offline por 7 dias: sessões limitadas, reinício, renovação e evi
     now=Date.parse(original.expires_at)-1800000;
     result=await auth.loginOffline('operator','Original-password-123!');
     assert.equal(result.session_expires_at,original.expires_at);
-    now=Date.parse(original.expires_at);await assert.rejects(auth.getContext(),errorCode('AUTHENTICATION_REQUIRED'));
+    now=Date.parse(original.expires_at);await assert.rejects(auth.getContext(),errorCode('OFFLINE_AUTHORIZATION_EXPIRED'));
     await assert.rejects(auth.loginOffline('operator','Original-password-123!'),errorCode('OFFLINE_AUTHORIZATION_EXPIRED'));
     available=true;permissionsVersion=2;
     await auth.loginOnline('operator','Changed-password-456!');

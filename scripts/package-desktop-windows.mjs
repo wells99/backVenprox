@@ -14,7 +14,7 @@ await mkdir(backend,{recursive:true});await mkdir(join(destination,'runtime'),{r
 await copyFile(process.execPath,join(destination,'runtime','node.exe'));
 await cp(join(root,'node_modules/electron/dist'),join(destination,'runtime/electron'),{recursive:true});await rename(join(destination,'runtime/electron/electron.exe'),join(destination,'runtime/electron/Venprox.exe'));await rename(join(destination,'runtime/electron/electron_wer.dll'),join(destination,'runtime/electron/Venprox_wer.dll')).catch(e=>{if(e.code!=='ENOENT')throw e;});
 await cp(join(root,'assets'),join(backend,'assets'),{recursive:true});
-await cp(join(root,'dist'),join(backend,'dist'),{recursive:true});await mkdir(join(backend,'apps/native'),{recursive:true});for(const file of ['preload.cjs','setup-preload.cjs','setup.html','setup.css','setup.js'])await copyFile(join(root,'apps/native',file),join(backend,'apps/native',file));
+await cp(join(root,'dist'),join(backend,'dist'),{recursive:true});await mkdir(join(backend,'apps/native'),{recursive:true});for(const file of ['preload.cjs','setup-preload.cjs','setup.html','setup.css','setup.js','recovery-preload.cjs','recovery.html','recovery.css','recovery.js'])await copyFile(join(root,'apps/native',file),join(backend,'apps/native',file));
 await cp(resolve(root,'../front-Venprox/dist'),join(destination,'front-Venprox/dist'),{recursive:true});
 await writeFile(join(backend,'package.json'),JSON.stringify({type:'module',private:true,version:metadata.version,dependencies:metadata.dependencies}));
 const npm=join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');let packagePaths;

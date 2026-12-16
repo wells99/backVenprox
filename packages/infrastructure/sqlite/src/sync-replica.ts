@@ -50,7 +50,7 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
   async function catalog(kind:'categories'|'products'|'customers'|'store_settings',v:Record<string,unknown>){
     if(v.store_id!==storeId)throw fail('SYNC_RECORD_SCOPE_MISMATCH');
     const id=uuid(v.id),version=integer(v.version);if(version<1)throw fail('SYNC_VERSION_INVALID');
-    const existing=kind==='products'?await business.product(id):kind==='categories'?await business.category(id):kind==='customers'?await business.customer(id):undefined;
+    const existing=kind==='products'?await business.product(id):kind==='categories'?await business.category(id):kind==='customers'?await business.customer(id):await business.settings();
     if(existing&&existing.version>version)return;
     record(kind,v);
     if(kind==='store_settings'){
@@ -89,6 +89,9 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
     if(!knownEvent(c.type)){if(c.required)throw fail('SYNC_EVENT_UPGRADE_REQUIRED');return;}
     if(c.event_version!==1&&c.event_version!==2)throw fail('SYNC_EVENT_UPGRADE_REQUIRED');
     if(one('SELECT 1 FROM sync_received_operations WHERE operation_id=?',[c.operation_id]))return;
+    // Outcome and policy are committed in the same replica transaction. Apply
+    // the outcome first so this publication never marks its own proposal stale.
+    outcome(c.projection?.proposal_outcome);
     const p=c.payload as Record<string,unknown>;
     if(c.type==='credit.recorded.v1'||c.type==='credit.recorded.v2'){
       const entry=p.entry as CreditEntry;if(entry.store_id!==storeId)throw fail('SYNC_RECORD_SCOPE_MISMATCH');
@@ -129,7 +132,6 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
     const financial=['stock.entry.v1','stock.count.v1','sale.completed','sale.reversed'].includes(c.type);
     if(financial&&!c.projection)throw fail('SYNC_EVENT_UPGRADE_REQUIRED');
     for(const delta of c.projection?.stock_deltas??[]){uuid(delta.id);uuid(delta.product_id);const n=integer(delta.delta_milli);const old=one<{quantity_milli:number}>('SELECT quantity_milli FROM sync_stock_base WHERE product_id=?',[delta.product_id])?.quantity_milli??0;const next=BigInt(old)+BigInt(n);if(next>BigInt(Number.MAX_SAFE_INTEGER)||next<BigInt(-Number.MAX_SAFE_INTEGER))throw fail('SYNC_STOCK_OUT_OF_RANGE');run('INSERT INTO sync_stock_base VALUES(?,?) ON CONFLICT(product_id) DO UPDATE SET quantity_milli=excluded.quantity_milli',[delta.product_id,Number(next)]);}
-    outcome(c.projection?.proposal_outcome);
     if(c.type==='customers.proposal.v1'&&c.origin?.device_id===deviceId&&p.base_version===0)outcome({operation_id:c.operation_id,resolution_id:c.operation_id,outcome:'accepted'});
     if(c.origin?.device_id===deviceId){const local=one<{seq:string}>('SELECT CAST(device_seq AS TEXT) AS seq FROM operation_outbox WHERE operation_id=?',[c.operation_id]);if(local&&local.seq!==c.origin.device_seq)throw fail('SYNC_OWN_ORIGIN_MISMATCH');}
     run('INSERT INTO sync_received_operations VALUES(?,?,?,?)',[c.operation_id,c.cursor,c.origin?.device_id??null,c.origin?.device_seq??null]);
@@ -160,6 +162,7 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
       for(const table of new Set([...Object.keys(counts),...Object.keys(manifest.counts)]))if((counts[table]??0)!==(manifest.counts[table]??0))throw fail('SYNC_SNAPSHOT_COUNT_MISMATCH');
       run('DELETE FROM sync_received_rows');run('DELETE FROM sync_stock_base');run('DELETE FROM sync_received_operations');
       for(const r of records)record(r.table,r.value);
+      for(const v of rows('server_sync_resolutions')){if(!['accepted','rejected','confirmed'].includes(String(v.outcome)))throw fail('SYNC_RESOLUTION_INVALID');if(v.outcome!=='confirmed')outcome({operation_id:uuid(v.operation_id),resolution_id:uuid(v.id),outcome:v.outcome as 'accepted'|'rejected'});}
       for(const kind of ['categories','products','customers','store_settings'] as const)for(const v of rows(kind))await catalog(kind,v);
       for(const v of rows('credit_entries')){const entry=v as unknown as CreditEntry;if(!await business.creditEntry(entry.id))await business.insertCreditEntry(entry);}
       // Only materialize linked fiado facts; ordinary received sales stay in their existing projection.
@@ -190,7 +193,6 @@ function replicaRepository(db:Database.Database,storeId:string,deviceId:string,a
       for(const v of rows('bill_reminders'))await reminderRule(v as unknown as BillReminder);
       for(const v of rows('reminder_occurrences'))await reminderOccurrence(v as unknown as ReminderOccurrence);
       for(const v of rows('stock_balances'))run('INSERT INTO sync_stock_base VALUES(?,?)',[uuid(v.product_id),integer(v.quantity_milli)]);
-      for(const v of rows('server_sync_resolutions')){if(!['accepted','rejected','confirmed'].includes(String(v.outcome)))throw fail('SYNC_RESOLUTION_INVALID');if(v.outcome!=='confirmed')outcome({operation_id:uuid(v.operation_id),resolution_id:uuid(v.id),outcome:v.outcome as 'accepted'|'rejected'});}
       const customers=db.prepare("SELECT operation_id,payload FROM operation_outbox WHERE event_type='customers.proposal.v1' AND device_seq<=CAST(? AS INTEGER)").all(manifest.device_received_seq??'0') as {operation_id:string;payload:string}[];
       for(const source of customers){const p=JSON.parse(source.payload) as {base_version:number;entity_id:string};if(p.base_version===0&&await business.customer(p.entity_id))outcome({operation_id:source.operation_id,resolution_id:source.operation_id,outcome:'accepted'});}
       run('UPDATE sync_runtime SET initialized=1,baseline_seq=? WHERE store_id=? AND device_id=?',[manifest.device_received_seq??'0',storeId,deviceId]);

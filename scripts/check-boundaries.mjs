@@ -28,7 +28,7 @@ export function allowedImport(sourcePath, specifier) {
     if (source === 'infrastructure') {
       const adapter = normalize(sourcePath).split('/')[2];
       return specifier.startsWith('node:') || ({
-        runtime: ['pino','mysql2/promise'], sqlite: ['better-sqlite3'], mysql: ['mysql2/promise'], security: ['argon2','typebox/value'], native: ['typebox/value'],
+        runtime: ['pino','mysql2/promise'], sqlite: ['better-sqlite3'], mysql: ['mysql2/promise'], security: ['argon2','typebox/value','typebox'], native: ['typebox/value','typebox','electron'],
       })[adapter]?.includes(specifier) === true;
     }
     return source === 'composition';

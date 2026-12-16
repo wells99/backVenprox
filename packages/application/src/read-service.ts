@@ -1,4 +1,5 @@
 import {reportBuckets} from './report-buckets.js';
+import {sessionAnalytics,todayPeriod,safeCents} from './cash-analytics.js';
 import type { ReadDependencies,ReadContext,SalesFilter,ReadRange,ReportEventQuery,TerminalReport,ReadTransaction } from './read-ports.js';
 import { ApplicationError } from './application-error.js';
 import { movementCursor,parseMovementCursor,cursorId,idCursor } from '../../domain/src/cursors.js';
@@ -10,6 +11,16 @@ export class ReadService {
   private now(){return this.deps.clock.now().toISOString();}
   private authorize(c:ReadContext,admin=false){if(c.store_id!==this.deps.storeId||this.deps.local&&c.device_id!==this.deps.deviceId)throw new ApplicationError('SCOPE_MISMATCH','Escopo inválido.','forbidden');if(c.expires_at<=this.now()||c.authorized_at>this.now())throw new ApplicationError('AUTHENTICATION_REQUIRED','Renove a autenticação.','unauthenticated');if(!c.permissions.includes(admin?'devices.manage':'sales.read'))throw new ApplicationError('PERMISSION_DENIED','Permissão insuficiente.','forbidden');}
   private metadata(){return {scope:this.deps.local?'local_terminal' as const:'server_received' as const,as_of:this.now()};}
+  async cashSummary(c:ReadContext,id:string){this.authorize(c);return this.deps.unitOfWork.run(async tx=>{
+    const row=await tx.business.cashSession(id);if(!row||this.deps.local&&row.device_id!==this.deps.deviceId)throw new ApplicationError('CASH_SESSION_NOT_FOUND','Caixa não encontrado.','not_found');
+    const {store_id:_store,...session}=row,summary=await sessionAnalytics(tx,id);
+    const as_of=this.now(),period=todayPeriod(as_of,row.time_zone),daily=await tx.read.dailySales(period.from,period.to,row.device_id);
+    return {...summary,today_sales:{...period,gross_sales_cents:safeCents(daily.gross),sale_count:safeCents(daily.sale_count)},session:{...session,expected_by_method:summary.expected_by_method,pending_sync:this.deps.local?await tx.business.cashPending(id):false},scope:this.deps.local?'local_terminal' as const:'server_received' as const,as_of};
+  });}
+  async cashRanking(c:ReadContext){this.authorize(c);if(this.deps.local)throw new ApplicationError('REMOTE_QUERY_ONLY','Ranking disponível somente no servidor da loja.','forbidden');const as_of=this.now(),period=todayPeriod(as_of,this.deps.timeZone??'America/Sao_Paulo');return this.deps.unitOfWork.run(async tx=>{
+    const rows=await tx.read.cashRanking(period.from,period.to),coverage=await tx.read.rankingCoverage(as_of);
+    return {store_id:this.deps.storeId,scope:'server_received' as const,as_of,period,items:rows.map(row=>({device_id:row.device_id,code:row.code,gross_sales_cents:safeCents(row.gross),refunds_cents:safeCents(row.refunded),net_sales_cents:safeCents(BigInt(row.gross)-BigInt(row.refunded))})),coverage:{...coverage,complete:coverage.terminal_count>0&&coverage.incomplete_terminal_count===0,recent_seconds:120 as const}};
+  });}
   private range(q:{from?:string;to?:string}){if((q.from===undefined)!==(q.to===undefined))throw error('INVALID_REPORT_PERIOD');if(q.from!==undefined){const a=Date.parse(q.from),b=Date.parse(q.to!);if(!Number.isFinite(a)||!Number.isFinite(b)||a>=b||b-a>93*86400000)throw error('INVALID_REPORT_PERIOD');return {from:new Date(a).toISOString(),to:new Date(b).toISOString()};}return {};}
   async sales(c:ReadContext,query:SalesFilter={}){this.authorize(c);if(query.q!==undefined){const term=query.q.trim();query={...query,q:term};if(term.length<3||term.length>120)throw error('INVALID_SALES_SEARCH');}if(query.payment&&!['cash','credit','debit','pix','mixed'].includes(query.payment))throw error('INVALID_PAYMENT_FILTER');if(query.sort&&!['newest','oldest'].includes(query.sort))throw error('INVALID_SALES_ORDER');query={...query,...this.range(query)};if(this.deps.local&&query.device_id&&query.device_id!==this.deps.deviceId)throw error('INVALID_DEVICE_FILTER');const limit=query.limit??50;if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw error('INVALID_PAGE_LIMIT');const after=query.after?parseMovementCursor(query.after):undefined;if(query.after&&!after)throw error('INVALID_CURSOR');
     return this.deps.unitOfWork.run(async(tx)=>{const rows=await tx.read.sales({...query,limit:limit+1,...(after?{after_at:after.at,after_id:after.id}:{})}),items=rows.slice(0,limit);return {items,next_cursor:rows.length>limit?movementCursor(String(items.at(-1)!.local_commit_at),String(items.at(-1)!.id)):null,...this.metadata()};});}

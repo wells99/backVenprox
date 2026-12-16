@@ -34,7 +34,8 @@ export const Product=Type.Object({id:UuidSchema,name:Type.String(),internal_code
 export const Customer=Type.Object({id:UuidSchema,name:Type.String(),phone:Type.Union([Type.String(),Type.Null()]),email:Type.Union([Type.String(),Type.Null()]),active:Type.Boolean(),version:Version,confirmation_state:Type.Union([Type.Literal('confirmed'),Type.Literal('local_pending')])},closed);
 export const StoreSettings=Type.Object({id:UuidSchema,version:Version,stock_policy:Policy,strict_scope:Type.Literal('local_terminal'),images_enabled:Type.Literal(false)},closed);
 export const TerminalSettings=Type.Object({store_id:UuidSchema,device_id:UuidSchema,version:Version,automatic_printing:Type.Literal(false),session_hours:Type.Optional(Type.Integer({minimum:1,maximum:24}))},closed);
-export const Settings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings),scope:Type.Union([Type.Literal('local_terminal'),Type.Literal('server_received')])},closed);
+export const SettingsRequest=Type.Object({intention_id:UuidSchema,base_version:Type.Integer({minimum:0}),requested_policy:Type.Union([Policy,Type.Null()]),state:Type.Union(['awaiting_send','awaiting_confirmation','confirmed','rejected','conflict','unknown'].map(v=>Type.Literal(v))),delivery_state:Type.String(),device_seq:Type.Union([DecimalCursorSchema,Type.Null()]),code:Type.Union([Type.String(),Type.Null()]),resolution_id:Type.Union([UuidSchema,Type.Null()])},closed);
+export const Settings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings),requests:Type.Optional(Type.Object({items:Type.Array(SettingsRequest,{maxItems:100}),has_more:Type.Boolean()},closed)),scope:Type.Union([Type.Literal('local_terminal'),Type.Literal('server_received')])},closed);
 export const Entity=Type.Union([Product,Category,Customer]);
 const EntityKind=Type.Union([Type.Literal('categories'),Type.Literal('products'),Type.Literal('customers')]);
 export const Proposal=Type.Object({intention_id:UuidSchema,entity_type:Type.Union([EntityKind,Type.Literal('settings')]),entity_id:UuidSchema,base_version:Type.Integer({minimum:0}),status:Type.Union([Type.Literal('pending'),Type.Literal('conflict')]),base:Type.Union([Entity,StoreSettings,Type.Null()]),proposal:Type.Union([Entity,StoreSettings])},closed);
@@ -93,7 +94,7 @@ export type CustomerUpdateDto=Static<typeof CustomerUpdate>;
 export type SettingsUpdateDto=Static<typeof SettingsUpdate>;
 export type CatalogListQuery=Static<typeof NativeListQuery>;
 export type StockMovementQuery=Static<typeof NativeMovementQuery>;
-const IpcSettings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings)},closed);
+const IpcSettings=Type.Object({store:StoreSettings,terminal:Type.Optional(TerminalSettings),requests:Settings.properties.requests},closed);
 export const BusinessIpcResponse=Type.Object({type:Type.Literal('business.result'),data:Type.Union([
   Type.Object(Object.fromEntries(Object.entries(CreditHistory.properties).filter(([key])=>!['scope','as_of','next_cursor'].includes(key))),closed),CreditResult,
   Entity,StoreSettings,CashResult,CashAdjustmentResult,CashPage,CashMovements,

@@ -20,6 +20,7 @@ export class SyncResolutionService {
       if(await tx.resolutions.byOperation(command.operation_id))throw problem('SYNC_RESOLUTION_VERSION_CONFLICT');
       const original=await tx.sync.inbox(command.operation_id);if(!original)throw new ApplicationError('RECEIPT_NOT_FOUND','Operação original ainda não recebida.','not_found');
       const e=JSON.parse(original.envelope_json) as SyncEnvelope;
+      if(e.type.startsWith('settings.')&&!c.permissions.includes('settings.manage'))throw new ApplicationError('PERMISSION_DENIED','Permissão de configurações necessária.','forbidden');
       if(e.store_id!==this.deps.storeId||e.device_id!==original.device_id||e.operation_id!==original.operation_id||this.deps.hashEnvelope(e)!==original.envelope_hash||this.deps.hashEnvelope(e)!==e.payload_hash||e.payload_hash!==original.payload_hash)throw problem('SYNC_RESOLUTION_ENVELOPE_INVALID');
       const deviceCode=await tx.resolutions.deviceCode(e.device_id);if(!deviceCode)throw problem('SYNC_ORIGIN_MISSING');
       const at=this.deps.clock.now().toISOString(),proposal=/^(products|categories|customers|settings)\.proposal(?:\.conflict)?\.v1$/.test(e.type)||e.type==='terminal.settings.updated.v1';

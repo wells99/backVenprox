@@ -4,7 +4,7 @@ import type { CashSession, CashMovement, PaymentMethod } from './cash-ports.js';
 import { ApplicationError } from './application-error.js';
 import { businessDate } from '../../domain/src/cash.js';
 import { catalogText, validMoney } from '../../domain/src/catalog-stock.js';
-import { idCursor } from '../../domain/src/cursors.js';
+import { idCursor,movementCursor,parseMovementCursor } from '../../domain/src/cursors.js';
 
 export class CashService extends BusinessBase {
   local(){if(!this.deps.local)throw new ApplicationError('LOCAL_CASH_ONLY','Caixa é operado no terminal local.','forbidden');}
@@ -19,14 +19,18 @@ export class CashService extends BusinessBase {
   async list(context:BusinessContext,query:{device_id?:string;after?:string;limit?:number}={}){
     this.authorize(context,'sales.read');const page=this.pageQuery(query);
     return this.transaction(async(tx)=>{const rows=await tx.business.cashSessions({...page,...(this.deps.local?{device_id:this.deps.deviceId}:query.device_id?{device_id:query.device_id}:{})}),items=rows.slice(0,page.limit);
-      return {items:await Promise.all(items.map((row)=>this.view(tx,row))),next_cursor:rows.length>page.limit?idCursor(items.at(-1)!.id):null,scope:this.scope(),as_of:this.now()};});
+      const totals=await tx.business.cashHistoryTotals(items.map(row=>row.id));
+      return {items:await Promise.all(items.map(async(row)=>({...await this.view(tx,row),...totals[row.id]}))),next_cursor:rows.length>page.limit?idCursor(items.at(-1)!.id):null,scope:this.scope(),as_of:this.now()};});
   }
   private async readable(tx:BusinessTransaction,id:string){const row=await tx.business.cashSession(id);if(!row||this.deps.local&&row.device_id!==this.deps.deviceId)throw new ApplicationError('CASH_SESSION_NOT_FOUND','Caixa não encontrado.','not_found');return row;}
-  async get(context:BusinessContext,id:string){this.authorize(context,'sales.read');return this.transaction(async(tx)=>({session:await this.view(tx,await this.readable(tx,id)),scope:this.scope(),as_of:this.now()}));}
-  async movements(context:BusinessContext,id:string,query:{after?:string;limit?:number;origin_id?:string;kind?:CashMovement['kind'];method?:PaymentMethod}={}){
-    this.authorize(context,'sales.read');const page=this.pageQuery(query);
-    return this.transaction(async(tx)=>{await this.readable(tx,id);const rows=await tx.business.cashMovements(id,{...page,...(query.origin_id?{origin_id:query.origin_id}:{}),...(query.kind?{kind:query.kind}:{}),...(query.method?{method:query.method}:{})}),items=rows.slice(0,page.limit);
-      return {items:items.map(({store_id:_store,...value})=>value),next_cursor:rows.length>page.limit?idCursor(items.at(-1)!.id):null,scope:this.scope(),as_of:this.now()};});
+  async get(context:BusinessContext,id:string){this.authorize(context,'sales.read');return this.transaction(async(tx)=>{const row=await this.readable(tx,id),totals=await tx.business.cashHistoryTotals([id]);return {session:{...await this.view(tx,row),...totals[id]},scope:this.scope(),as_of:this.now()};});}
+  async movements(context:BusinessContext,id:string,query:{after?:string;limit?:number;order?:'recent';origin_id?:string;kind?:CashMovement['kind'];method?:PaymentMethod}={}){
+    this.authorize(context,'sales.read');
+    if(query.order!==undefined&&query.order!=='recent')throw businessError('INVALID_ORDER');
+    const page=this.pageQuery(query.order==='recent'?(query.limit===undefined?{}:{limit:query.limit}):query),recentAfter=query.order==='recent'&&query.after?parseMovementCursor(query.after):undefined;
+    if(query.order==='recent'&&query.after&&!recentAfter)throw businessError('INVALID_CURSOR');
+    return this.transaction(async(tx)=>{await this.readable(tx,id);const rows=await tx.business.cashMovements(id,{...page,...(query.order?{order:query.order}:{}),...(recentAfter?{recent_after:recentAfter}:{}),...(query.origin_id?{origin_id:query.origin_id}:{}),...(query.kind?{kind:query.kind}:{}),...(query.method?{method:query.method}:{})}),items=rows.slice(0,page.limit),last=items.at(-1);
+      return {items:items.map(({store_id:_store,...value})=>value),next_cursor:rows.length>page.limit&&last?(query.order==='recent'?movementCursor(last.occurred_at,last.id):idCursor(last.id)):null,scope:this.scope(),as_of:this.now()};});
   }
   async open(context:BusinessContext,intention:string,input:{opening_cents:number;business_date:string;time_zone:string}){
     this.local();this.authorize(context,'cash.open');if(!validMoney(input.opening_cents))throw businessError('INVALID_OPENING_AMOUNT');

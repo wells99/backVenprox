@@ -7,6 +7,24 @@ export function readRepository(sql:BusinessSql,store:string,device?:string):Read
   function where(q:SalesFilter|ReadRange,alias:string,time:string){const parts=[`${alias}.store_id=?`],values:unknown[]=[store];if(device||q.device_id){parts.push(`${alias}.device_id=?`);values.push(device??q.device_id);}if(q.from){parts.push(`${alias}.${time}>=? AND ${alias}.${time}<?`);values.push(q.from,q.to);}return {text:parts.join(' AND '),values};}
   async function totals(query:string,values:unknown[]){return (await all(query,values))[0]??{};}
   return {
+    dailySales:async(from,to,deviceId)=>{
+      const row=await totals('SELECT CAST(COALESCE(SUM(s.total_cents),0) AS CHAR) AS gross,COUNT(*) AS sale_count FROM sales s WHERE s.store_id=? AND s.device_id=? AND s.local_commit_at>=? AND s.local_commit_at<? AND NOT EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=s.store_id AND c.id=s.id)',[store,device??deviceId,from,to]);
+      return {gross:String(row.gross),sale_count:String(row.sale_count)};
+    },
+    cashSummary:async(id)=>{
+      const sales=await totals('SELECT CAST(COALESCE(SUM(s.total_cents),0) AS CHAR) AS gross,COUNT(*) AS sale_count FROM sales s WHERE s.store_id=? AND s.session_id=? AND NOT EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=s.store_id AND c.id=s.id)',[store,id]);
+      const refunds=await totals('SELECT CAST(COALESCE(SUM(r.total_cents),0) AS CHAR) AS refunded,COUNT(*) AS refund_count FROM sale_reversals r WHERE r.store_id=? AND r.session_id=? AND NOT EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=r.store_id AND c.id=r.sale_id)',[store,id]);
+      const rows=await all(`SELECT CASE WHEN c.id IS NOT NULL AND m.kind='sale' THEN 'credit_receipt' WHEN c.id IS NOT NULL AND m.kind='refund' THEN 'credit_reversal' ELSE m.kind END AS category,m.method,CAST(SUM(m.amount_cents) AS CHAR) AS amount FROM cash_movements m LEFT JOIN credit_entries c ON c.store_id=m.store_id AND c.id=m.operation_id WHERE m.store_id=? AND m.session_id=? GROUP BY category,m.method`,[store,id]);
+      return {totals:Object.fromEntries(Object.entries({...sales,...refunds}).map(([k,v])=>[k,String(v)])),movements:rows.map(r=>({kind:String(r.category),method:String(r.method),amount:String(r.amount)}))};
+    },
+    cashRanking:async(from,to)=>{
+      const rows=await all(`SELECT e.device_id,d.code,CAST(SUM(e.gross) AS CHAR) AS gross,CAST(SUM(e.refunded) AS CHAR) AS refunded FROM(SELECT s.device_id,SUM(s.total_cents) AS gross,0 AS refunded FROM sales s WHERE s.store_id=? AND s.local_commit_at>=? AND s.local_commit_at<? AND NOT EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=s.store_id AND c.id=s.id) GROUP BY s.device_id UNION ALL SELECT r.device_id,0 AS gross,SUM(r.total_cents) AS refunded FROM sale_reversals r WHERE r.store_id=? AND r.occurred_at>=? AND r.occurred_at<? AND NOT EXISTS(SELECT 1 FROM credit_entries c WHERE c.store_id=r.store_id AND c.id=r.sale_id) GROUP BY r.device_id) e JOIN auth_devices d ON d.store_id=? AND d.id=e.device_id GROUP BY e.device_id,d.code ORDER BY SUM(e.gross)-SUM(e.refunded) DESC,d.code ASC,e.device_id ASC LIMIT 3`,[store,from,to,store,from,to,store]);
+      return rows.map(r=>({device_id:String(r.device_id),code:String(r.code),gross:String(r.gross),refunded:String(r.refunded)}));
+    },
+    rankingCoverage:async(at)=>{
+      const row=await totals(`SELECT COUNT(*) AS terminal_count,COALESCE(SUM(CASE WHEN t.reported_at IS NULL OR t.reported_at<? OR t.reported_at>? OR ${local?"json_extract(t.status_json,'$.pending')":"JSON_EXTRACT(t.status_json,'$.pending')"}>0 OR ${local?"json_extract(t.status_json,'$.in_flight')":"JSON_EXTRACT(t.status_json,'$.in_flight')"}>0 OR ${local?"json_extract(t.status_json,'$.conflicts')":"JSON_EXTRACT(t.status_json,'$.conflicts')"}>0 OR EXISTS(SELECT 1 FROM server_inbox i WHERE i.store_id=d.store_id AND i.device_id=d.id AND i.state<>'applied') THEN 1 ELSE 0 END),0) AS incomplete_terminal_count FROM auth_devices d LEFT JOIN server_terminal_reports t ON t.store_id=d.store_id AND t.device_id=d.id WHERE d.store_id=? AND d.active=1`,[new Date(Date.parse(at)-120000).toISOString(),at,store]);
+      return {terminal_count:integer(row.terminal_count),incomplete_terminal_count:integer(row.incomplete_terminal_count)};
+    },
     sales:async(q)=>{
       const w=where(q,'s','local_commit_at');
       const operator=local?"json_extract(u.row_json,'$.name')":'u.name';

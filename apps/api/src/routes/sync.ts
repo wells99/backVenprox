@@ -1,10 +1,17 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance,FastifyRequest } from 'fastify';
+import {ApplicationError} from '../../../../packages/application/src/application-error.js';
+import {RecoveryHistoryQuery,RecoveryHistoryResponse} from '../../../../packages/contracts/src/sync.js';
 import type { SyncService } from '../../../../packages/application/src/sync-service.js';
 import { SyncBatch, DeviceHeaders, DeviceStateResponse, PushResponse, ReceiptParams, ReceiptResponse, SyncErrors, type SyncBatchDto } from '../../../../packages/contracts/src/sync.js';
-export type SyncHttpService=Pick<SyncService,'push'|'getReceipt'|'deviceState'>;
-export function registerSyncRoutes(router:FastifyInstance,service:SyncHttpService){
+export type SyncHttpService=Pick<SyncService,'push'|'getReceipt'|'deviceState'>&Partial<Pick<SyncService,'recoveryHistory'>>;
+export function registerSyncRoutes(router:FastifyInstance,service:SyncHttpService,authenticate?:(request:FastifyRequest)=>Promise<Parameters<SyncService['recoveryHistory']>[1]>){
   const base={tags:['Sync'],security:[{deviceCredential:[]}],headers:DeviceHeaders,description:'Credencial restrita do terminal em X-Device-Credential, sem sessão web. Não autoriza CRUD administrativo. Recepção publica negócio, log de mudanças e recibo na mesma transação; sincronizador local é B12.'};
   router.post('/api/v1/sync/push',{bodyLimit:512*1024,schema:{...base,operationId:'pushSyncOperations',body:SyncBatch,response:{...SyncErrors,200:PushResponse},description:`${base.description} Até 50 operações/512 KiB por lote e 64 KiB por operação. Uma transação por operação, ordem contígua, para no primeiro impedimento. 200 exige examinar cada recibo; blocked/quarantined não avançam fronteira. Hash Venprox v1 cobre envelope canônico exceto payload_hash; hash não é autenticação.`}},async(request)=>({data:await service.push(String(request.headers['x-device-credential']??''),(request.body as SyncBatchDto).items as Parameters<SyncService['push']>[1]),meta:{request_id:request.id,scope:'server_received'}}));
   router.get('/api/v1/sync/receipts/:operation_id',{schema:{...base,operationId:'getSyncReceipt',params:ReceiptParams,response:{...SyncErrors,200:ReceiptResponse},description:`${base.description} Consulta recibo original durável do próprio terminal, sem executar efeito. 404 para operação ausente ou de outro terminal.`}},async(request)=>({data:await service.getReceipt(String(request.headers['x-device-credential']??''),(request.params as {operation_id:string}).operation_id),meta:{request_id:request.id,scope:'server_received'}}));
   router.get('/api/v1/sync/device-state',{schema:{...base,operationId:'getSyncDeviceState',response:{...SyncErrors,200:DeviceStateResponse},description:`${base.description} Fronteira contígua decimal recebida pelo servidor. local_pending=unknown não afirma que a fila local esteja vazia.`}},async(request)=>({data:await service.deviceState(String(request.headers['x-device-credential']??'')),meta:{request_id:request.id,scope:'server_received'}}));
+  router.get('/api/v1/admin/recovery/history',{schema:{...base,operationId:'getRecoveryHistory',querystring:RecoveryHistoryQuery,response:{...SyncErrors,200:RecoveryHistoryResponse},description:'Histórico original do próprio terminal para recuperação. Exige também sessão administrativa online; não é parte do download comum de cadastros.'}},async(request)=>{
+    if(!authenticate||!service.recoveryHistory)throw new ApplicationError('PERMISSION_DENIED','Autenticação necessária.','forbidden');
+    const query=request.query as {after:string;limit?:string};
+    return {data:await service.recoveryHistory(String(request.headers['x-device-credential']??''),await authenticate(request),query.after,query.limit?Number(query.limit):50),meta:{request_id:request.id,scope:'server_received'}};
+  });
 }

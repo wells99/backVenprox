@@ -37,7 +37,7 @@ export function createCentralStoreApi(store: MysqlStore, settings: CentralStoreS
       clock:systemClock,ids:uuidGenerator,hash:businessHash,remoteWritesEnabled};
     auth.business={credit:new CreditService(business),catalog:new CatalogService(business),stock:new StockService(business),cash:new CashService(business)};
     const syncCrypto=createAuthCrypto(settings.privateKey,settings.fingerprintKey);
-    auth.reads=new ReadService({unitOfWork:mysqlReadUnitOfWork(store),storeId:settings.storeId,local:false,clock:systemClock,digest:syncCrypto.digest});
+    auth.reads=new ReadService({unitOfWork:mysqlReadUnitOfWork(store),storeId:settings.storeId,local:false,clock:systemClock,timeZone:process.env.BUSINESS_TIME_ZONE??'America/Sao_Paulo',digest:syncCrypto.digest});
     const syncService=new SyncService({unitOfWork:mysqlSyncUnitOfWork(store),storeId:settings.storeId,clock:systemClock,ids:uuidGenerator,digest:syncCrypto.digest,hashEnvelope:syncEnvelopeHash,hashValue:syncHashValue,validatePayload:validateSyncPayload,verifyOriginSignature:(signature)=>syncCrypto.verifyGrant(signature,syncCrypto.publicKey()),publication:atomicSyncPublication,writesEnabled:true});
     auth.sync=syncService;
     auth.resolutions=new SyncResolutionService({...syncService.deps,unitOfWork:mysqlSyncUnitOfWork(store)});

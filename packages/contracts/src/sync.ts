@@ -12,6 +12,8 @@ const receipt={operation_id:id,device_id:id,device_seq:'1',payload_hash:'94ba964
 Object.assign(SyncReceipt,{example:receipt});
 export const PushResponse=successSchema(Type.Object({items:Type.Array(SyncReceipt,{maxItems:50})},{...closed,example:{items:[receipt]}}));
 export const ReceiptResponse=successSchema(SyncReceipt);
+export const RecoveryHistoryQuery=Type.Object({after:Type.String({pattern:'^(0|[1-9][0-9]{0,18})$'}),limit:Type.Optional(Type.String({pattern:'^(50|[1-4][0-9]|[1-9])$'}))},closed);
+export const RecoveryHistoryResponse=successSchema(Type.Object({frontier:Type.String({pattern:'^(0|[1-9][0-9]{0,18})$'}),items:Type.Array(Type.Object({envelope:SyncEnvelope,receipt:SyncReceipt},closed),{maxItems:50})},closed));
 export const DeviceStateResponse=successSchema(Type.Object({store_id:uuid,device_id:uuid,received_seq:Type.String({pattern:'^(0|[1-9][0-9]{0,18})$'}),accepted_protocols:Type.Array(Type.Literal(1)),sync_enabled:Type.Boolean(),local_pending:Type.Literal('unknown')},{...closed,example:{store_id:id,device_id:id,received_seq:'0',accepted_protocols:[1],sync_enabled:false,local_pending:'unknown'}}));
 export const DeviceHeaders=Type.Object({'x-device-credential':Type.String({minLength:32,maxLength:256})},{additionalProperties:true});
 export const ReceiptParams=Type.Object({operation_id:uuid},closed);

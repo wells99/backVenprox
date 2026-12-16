@@ -1,4 +1,7 @@
 import { CreditService } from '../../../packages/application/src/credit-service.js';
+import {exportPortableBackup} from '../../../packages/infrastructure/sqlite/src/portable-recovery.js';
+import {internalPortableExport} from '../../../packages/contracts/src/portable-recovery.js';
+import { defaultTerminalSessionHours } from '../../../packages/domain/src/terminal-session.js';
 import { readdir,readFile } from 'node:fs/promises';
 import { dirname,join } from 'node:path';
 import { RecoveryService } from '../../../packages/application/src/recovery.js';
@@ -48,16 +51,28 @@ import { syncGateway,syncHttpClient } from '../../../packages/infrastructure/sec
 import { ResolutionResponse } from '../../../packages/contracts/src/sync-resolutions.js';
 import type { ResolutionResult } from '../../../packages/application/src/sync-resolution-ports.js';
 import { syncLoop } from '../../../packages/infrastructure/runtime/src/sync-loop.js';
+import {LocalCashRanking} from '../../../packages/application/src/local-cash-ranking.js';
+import {CashRankingResponse,type CashRankingData} from '../../../packages/contracts/src/cash-analytics.js';
 import { ReadService } from '../../../packages/application/src/read-service.js';
 import { sqliteReadUnitOfWork } from '../../../packages/infrastructure/sqlite/src/reads.js';
 import { readCommands,QueryResponse } from '../../../packages/contracts/src/reads.js';
 
+async function startLocalService(){
+  const supervised=typeof process.send==='function';
+  let interrupted=supervised&&!process.connected;
+  const disconnected=()=>{interrupted=true;};
+  const earlyMessage=(value:unknown)=>{if(value&&typeof value==='object'&&'type'in value&&value.type==='shutdown')interrupted=true;};
+  process.once('disconnect',disconnected);process.on('message',earlyMessage);
+  let opened:{close:()=>void|Promise<void>}|undefined;
 try {
+  if(interrupted)return;
   assertSupportedRuntime();
   const config = loadLocalConfig(process.env);
   const logger = createLogger('local-service', config.logLevel);
   const sqlite = config.databasePath === ':memory:' ? openSqliteRuntime(config.databasePath)
     : await openLocalPersistence(config.databasePath, config.identity!);
+  opened=sqlite;
+  if(interrupted||supervised&&!process.connected){await sqlite.close();return;}
   const recovery='store'in sqlite&&sqlite.store instanceof SqliteStore?new RecoveryService(sqliteRecoveryPort(sqlite.store,process.env.LOCAL_BACKUP_DIRECTORY??join(dirname(config.databasePath),'backups'),process.env.RECOVERY_KEY_FILE,process.env.LOCAL_RECOVERY_DIRECTORY??join(dirname(config.databasePath),'recovery')),config.identity!.store_id,config.identity!.device_id,()=>systemClock.now().toISOString()):undefined;
   const getDiagnostics = createGetLocalDiagnostics(sqlite.repository, systemClock);
   let localAuth: LocalAuthService | undefined;
@@ -80,10 +95,15 @@ try {
     localAuth = new LocalAuthService({ storeId: config.identity!.store_id, deviceId: config.identity!.device_id,
       cache,
       gateway: identityGateway(process.env.AUTH_API_ORIGIN,config.identity!.store_id), crypto: createAuthCrypto(ephemeral.privateKey,ephemeral.fingerprintKey), clock: systemClock,
-      sessionHours:async()=>{const terminal=await business!.unitOfWork.run(tx=>tx.business.terminalSettings(config.identity!.device_id));return terminal.session_hours??1;} });
+      sessionHours:async()=>{const terminal=await business!.unitOfWork.run(tx=>tx.business.terminalSettings(config.identity!.device_id));return terminal.session_hours??defaultTerminalSessionHours;} });
   }
   const coordinator=localSync&&cache&&process.env.AUTH_API_ORIGIN&&'store'in sqlite&&sqlite.store instanceof SqliteStore?new SyncCoordinator({...localSync.deps,schemaVersion:sqlite.store.status().schema_version,unitOfWork:sqliteCoordinatorUnitOfWork(sqlite.store),gateway:syncGateway(process.env.AUTH_API_ORIGIN,network.signal,config.identity!.store_id),device:()=>cache!.device(),proof:(id)=>cache!.proof!(id)}):undefined;
   const request=process.env.AUTH_API_ORIGIN?syncHttpClient(process.env.AUTH_API_ORIGIN,network.signal,config.identity!.store_id):undefined;
+  const ranking=config.identity?new LocalCashRanking(config.identity!.store_id,config.identity!.device_id,systemClock,async()=>{
+    const device=await cache?.device();if(!device?.session||!request)throw new ApplicationError('RANKING_LOGIN_REQUIRED','Entre online para consultar o ranking.','unavailable');
+    const result=await request('/api/v1/reports/cash-ranking',device,CashRankingResponse,undefined,true);
+    const data=result.data as {ranking:CashRankingData|null};if(!data.ranking)throw new ApplicationError('RANKING_UNAVAILABLE','Ranking indisponível.','unavailable');return data.ranking;
+  }):undefined;
   const resolutions=coordinator&&request?new LocalSyncResolutionService(coordinator,async(device,id,command)=>(await request('/api/v1/admin/sync-resolutions',device,ResolutionResponse,command,true,{'idempotency-key':id})).data as ResolutionResult):undefined;
   if(coordinator)await coordinator.deps.unitOfWork.run((tx)=>tx.replica.state(config.syncEnabled?'starting':'disabled',null,systemClock.now().toISOString(),config.syncEnabled));
   const synchronization=config.syncEnabled&&coordinator?syncLoop(()=>coordinator.cycle(),config.syncPollMs,()=>logger.warn({event:'sync_cycle_unavailable'},'Ciclo de sincronização interrompido; pendências preservadas.')):undefined;
@@ -106,18 +126,34 @@ try {
       if (process.connected) process.disconnect();
     },
   });
+  const reply=(value:object)=>{
+    if(process.connected)process.send?.(value,error=>{if(error)void shutdown('parent_channel_closed');});
+  };
+  let portableExporting=false;
   async function onMessage(message: unknown) {
+    if(withinPayloadLimits(message)&&Value.Check(internalPortableExport,message)){
+      if(portableExporting){reply({type:'error',...errorResponse('BACKUP_BUSY','Já existe uma cópia em preparação.',message.request_id)});return;}
+      portableExporting=true;
+      try{
+        if(!localAuth||!('store'in sqlite)||!(sqlite.store instanceof SqliteStore)||!process.env.AUTH_API_ORIGIN)throw new ApplicationError('RECOVERY_NOT_CONFIGURED','Recuperação não configurada.','unavailable');
+        const {context}=await localAuth.getContext();
+        if(!context.permissions.includes('recovery.manage')||!context.permissions.includes('users.manage'))throw new ApplicationError('PERMISSION_DENIED','Permissão administrativa necessária.','forbidden');
+        const store=sqlite.store,work=()=>exportPortableBackup({store,file:message.file,password:message.password,origin:process.env.AUTH_API_ORIGIN!,protector:windowsSecretProtector(`venprox-auth-v1:${config.identity!.store_id}:${config.identity!.device_id}`),receipts:join(dirname(config.databasePath),'receipt-jobs')});
+        const data=await (coordinator?coordinator.exclusive(work):work());
+        reply({type:'recovery.result',data,meta:{request_id:message.request_id}});
+      }catch(error){reply({type:'error',...errorResponse(error instanceof ApplicationError?error.code:'BACKUP_EXPORT_FAILED',error instanceof ApplicationError?error.message:'Não foi possível salvar a cópia. Os dados atuais foram preservados.',message.request_id)});}finally{portableExporting=false;}return;
+    }
     if(withinPayloadLimits(message)&&Value.Check(recoveryCommands,message)){
       try{if(!localAuth||!recovery)throw new ApplicationError('RECOVERY_NOT_CONFIGURED','Manutenção não configurada.','unavailable');const {context}=await localAuth.getContext();
         const data=message.type==='recovery.inspect'?await recovery.inspect(context):message.type==='recovery.prepareCopy'?await recovery.prepareCopy(context):message.type==='recovery.validateCopy'?await recovery.validateCopy(context,message.copy_id):await recovery.getReport(context,message.copy_id);
-        const result={type:'recovery.result',data,meta:{request_id:message.request_id}};if(!Value.Check(RecoveryResponse,result))throw new Error('INVALID_RECOVERY_OUTPUT');if(process.connected)process.send?.(result);
-      }catch(error){const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable):errorResponse('RECOVERY_UNAVAILABLE','Cópia não liberada; preserve os arquivos e consulte suporte.',message.request_id);if(process.connected)process.send?.({type:'error',...response});}return;
+        const result={type:'recovery.result',data,meta:{request_id:message.request_id}};if(!Value.Check(RecoveryResponse,result))throw new Error('INVALID_RECOVERY_OUTPUT');reply(result);
+      }catch(error){const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable):errorResponse('RECOVERY_UNAVAILABLE','Cópia não liberada; preserve os arquivos e consulte suporte.',message.request_id);reply({type:'error',...response});}return;
     }
     if(withinPayloadLimits(message)&&Value.Check(readCommands,message)){
       try{if(!localAuth||!reads)throw new ApplicationError('QUERY_NOT_CONFIGURED','Consultas não configuradas.','unavailable');const {context}=await localAuth.getContext();
-        const data=message.type==='query.sales'?await reads.sales(context,message.query):message.type==='query.sale'?await reads.sale(context,message.id):message.type==='query.reversals'?await reads.reversals(context,message.id):message.type==='query.closure'?await reads.closure(context,message.id):message.type==='query.reportEvents'?await reads.events(context,message.query):await reads.summary(context,message.query);
-        const result={type:'query.result',data,meta:{request_id:message.request_id}};if(!Value.Check(QueryResponse,result))throw new Error('INVALID_QUERY_OUTPUT');if(process.connected)process.send?.(result);
-      }catch(error){const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable):errorResponse('QUERY_UNAVAILABLE','Consulta indisponível; os dados anteriores foram preservados.',message.request_id);if(process.connected)process.send?.({type:'error',...response});}return;
+        const data=message.type==='query.cashRanking'?await ranking!.get(context):message.type==='query.cashSummary'?await reads.cashSummary(context,message.id):message.type==='query.sales'?await reads.sales(context,message.query):message.type==='query.sale'?await reads.sale(context,message.id):message.type==='query.reversals'?await reads.reversals(context,message.id):message.type==='query.closure'?await reads.closure(context,message.id):message.type==='query.reportEvents'?await reads.events(context,message.query):await reads.summary(context,message.query);
+        const result={type:'query.result',data,meta:{request_id:message.request_id}};if(!Value.Check(QueryResponse,result))throw new Error('INVALID_QUERY_OUTPUT');reply(result);
+      }catch(error){const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable):errorResponse('QUERY_UNAVAILABLE','Consulta indisponível; os dados anteriores foram preservados.',message.request_id);reply({type:'error',...response});}return;
     }
     if(withinPayloadLimits(message)&&Value.Check(localSyncCommands,message)){
       try{
@@ -131,12 +167,12 @@ try {
         if(message.type==='sync.requestRetry'){if(synchronization)synchronization.wake();else if(coordinator)void coordinator.requestCycle().catch(()=>logger.warn({event:'manual_sync_unavailable'},'Envio manual não confirmado; pendências preservadas.'));}
         const result={type:'sync.result',data,meta:{request_id:message.request_id}};
         if(!Value.Check(LocalSyncResponse,result))throw new Error('INVALID_SYNC_IPC_OUTPUT');
-        if(process.connected)process.send?.(result);
+        reply(result);
       }catch(error){
         const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable)
           :error instanceof PersistenceError?errorResponse(error.code,'Não foi possível ler a fila local; preserve os dados e confira o diagnóstico.',message.request_id,[],error.retryable)
           :errorResponse('LOCAL_SYNC_UNAVAILABLE','Não foi possível ler a fila local; preserve os dados e confira o diagnóstico.',message.request_id);
-        if(process.connected)process.send?.({type:'error',...response});
+        reply({type:'error',...response});
       }return;
     }
     if(withinPayloadLimits(message)&&Value.Check(businessIpcCommands,message)){
@@ -147,12 +183,12 @@ try {
         if(wakeAfterWrite.has(message.type))synchronization?.wake();
         const result=businessEnvelope(data,message.request_id);
         if(!Value.Check(BusinessIpcResponse,result))throw new Error('INVALID_IPC_OUTPUT');
-        if(process.connected)process.send?.(result);
+        reply(result);
       }catch(error){
         const response=error instanceof ApplicationError?errorResponse(error.code,error.message,message.request_id,[],error.retryable,error.conflict)
           :error instanceof PersistenceError?errorResponse(error.code,'Não foi possível gravar ou consultar os dados locais. Preserve a intenção e confira o resultado antes de tentar novamente.',message.request_id,[],error.retryable)
           :errorResponse('BUSINESS_UNAVAILABLE','Não foi possível concluir a operação local.',message.request_id);
-        if(process.connected)process.send?.({type:'error',...response});
+        reply({type:'error',...response});
       }return;
     }
     if (withinPayloadLimits(message) && Value.Check(authIpcCommands,message)) {
@@ -171,17 +207,17 @@ try {
         const result = { type: 'auth.result', data, meta: { request_id: message.request_id } };
         if (!Value.Check(AuthIpcResponse,result)) throw new Error('INVALID_IPC_OUTPUT');
         if(message.type==='device.enroll'||message.type==='auth.loginOnline')synchronization?.wake();
-        if (process.connected) process.send?.(result);
+        reply(result);
       } catch (error) {
         const response = error instanceof ApplicationError ? errorResponse(error.code,error.message,message.request_id,[],error.retryable)
           : errorResponse('IDENTITY_UNAVAILABLE','Não foi possível concluir o comando de identidade.',message.request_id);
-        if (process.connected) process.send?.({ type: 'error', ...response });
+        reply({ type: 'error', ...response });
       }
       return;
     }
     if (!withinPayloadLimits(message) || !Value.Check(LocalCommandSchema, message)) {
       logger.warn({ event: 'invalid_ipc_command' }, 'Comando IPC inválido.');
-      if (process.connected) process.send?.({ type: 'error', ...errorResponse('INVALID_COMMAND', 'Comando IPC inválido.', 'invalid-ipc') });
+      reply({ type: 'error', ...errorResponse('INVALID_COMMAND', 'Comando IPC inválido.', 'invalid-ipc') });
       return;
     }
     if (message.type === 'shutdown') {
@@ -189,12 +225,19 @@ try {
       return;
     }
     const result: LocalDiagnostics = { type: 'diagnostics', meta: { request_id: message.request_id }, data: getDiagnostics() };
-    if (process.connected) process.send?.(result);
+    reply(result);
   }
+  if(interrupted||supervised&&!process.connected){await shutdown('interrupted_during_startup');return;}
   process.on('message', onMessage);
   logger.info({ event: 'ready', ...getDiagnostics() }, 'Serviço local iniciado sem dependência de rede.');
-  if (process.connected) process.send?.({ type: 'ready', service: 'local-service' });
+  reply({ type: 'ready', service: 'local-service' });
 } catch (error) {
+  await opened?.close();
   reportBootFailure('local-service', error);
-  if (process.connected) process.disconnect();
+  if (process.connected) {
+    const code=error instanceof PersistenceError||error instanceof ApplicationError?error.code:error instanceof Error&&error.name==='ConfigurationError'?'INVALID_CONFIGURATION':'LOCAL_STARTUP_FAILED';
+    await new Promise<void>(done=>process.send?.({type:'startup.failed',code},()=>{if(process.connected)process.disconnect();done();}));
+  }
+}finally{process.off('disconnect',disconnected);process.off('message',earlyMessage);}
 }
+void startLocalService();

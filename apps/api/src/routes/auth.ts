@@ -82,10 +82,11 @@ export async function registerAuthRoutes(scope: FastifyInstance, options: AuthHt
   router.post('/api/v1/auth/offline-grant', { preHandler: mutation, schema: { ...base('authorizeOffline', 'Usuário online e X-Device-Credential válido. Concessão assinada e vinculada à loja/usuário/terminal. Retorna OFFLINE_DISABLED enquanto a loja não definir prazo; nunca distribui hashes de senha.'), body: contracts.EmptyBody,
     response: { ...errors, 200: contracts.OfflineGrantResponse } } }, async (request) => wrap(await service.offlineGrant(access(request), String(request.headers['x-device-credential'] ?? '')), request));
   if(options.business)registerBusinessRoutes(scope,options.business,(request)=>service.authenticate(access(request)),mutation);
-  if(options.sync)registerSyncRoutes(scope,options.sync);
+  if(options.sync)registerSyncRoutes(scope,options.sync,(request)=>service.authenticate(access(request)));
   if(options.download)registerDownloadRoutes(scope,options.download,(request)=>service.authenticate(access(request)),mutation);
   if(options.jobs)registerJobRoutes(scope,options.jobs,(request)=>service.authenticate(access(request)),mutation);
   if(options.resolutions)registerSyncResolutionRoutes(scope,options.resolutions,(request)=>service.authenticate(access(request)),mutation);
   if(options.backups)router.get('/api/v1/admin/backups/status',{schema:{...base('backupStatus','recovery.manage/users.manage; último backup conhecido, sem caminhos/chaves; cópia externa desconhecida até prova operacional.'),response:{...errors,200:BackupStatusResponse}}},async(request)=>wrap(await options.backups!.status(await service.authenticate(access(request))),request));
   if(options.reads)registerReadRoutes(scope,options.reads,(request)=>service.authenticate(access(request)));
+  router.post('/api/v1/admin/devices/:id/recover',{preHandler:mutation,schema:{...base('recoverDevice','Transfere a posse do terminal para uma restauração autorizada. A credencial candidata é gerada e guardada no destino antes da chamada; replay não devolve segredos. Exige recovery.manage, users.manage e devices.manage.'),params:contracts.IdParams,body:contracts.RecoverDeviceBody,response:{...errors,200:contracts.RecoverDeviceResponse}}},async(request)=>wrap(await service.recoverDevice(access(request),request.params.id,request.body),request));
 }

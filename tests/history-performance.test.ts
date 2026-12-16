@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir,writeFile } from 'node:fs/promises';
+import { dirname,resolve } from 'node:path';
 import { Value } from 'typebox/value';
 import { financialFixture, fails } from './financial-fixture.js';
 import { SqliteStore } from '../packages/infrastructure/sqlite/src/store.js';
@@ -45,6 +45,7 @@ test('histórico: 5.000 vendas, filtros globais, cursores estáveis e três cons
   await assert.rejects(queries.sales(f.context,{q:'ab'}),fails('INVALID_SALES_SEARCH'));await assert.rejects(queries.sales({...f.context,permissions:[]}),fails('PERMISSION_DENIED'));
   const times=[];for(let i=0;i<5;i++){calls=0;const start=performance.now();await queries.sales(f.context,{payment:'mixed',q:'cafe',limit:50});times.push(performance.now()-start);assert.equal(calls,3)}
   assert.ok(Math.max(...times)<2000,'History query exceeded two seconds on the QA machine');
-  await writeFile(resolve('../front-Venprox/artifacts/vendas-2026-11-30/history-performance.json'),JSON.stringify({sales:5001,items:20004,page_size:50,queries_per_page:3,max_preview_rows:maxPreviewRows,query_ms:times,response_bytes:Buffer.byteLength(JSON.stringify(first)),no_remote_calls:true,schema_changed:false},null,2));
+  const evidence=resolve('../front-Venprox/artifacts/vendas-2026-11-30/history-performance.json');await mkdir(dirname(evidence),{recursive:true});
+  await writeFile(evidence,JSON.stringify({sales:5001,items:20004,page_size:50,queries_per_page:3,max_preview_rows:maxPreviewRows,query_ms:times,response_bytes:Buffer.byteLength(JSON.stringify(first)),no_remote_calls:true,schema_changed:false},null,2));
  }finally{await f.close();}
 });

@@ -2,7 +2,7 @@ import { ApplicationError } from './application-error.js';
 import { SyncRejection, type SyncDependencies, type SyncEnvelope, type SyncReceipt, type SyncTransaction, type SyncDevice } from './sync-ports.js';
 import { SyncHandlers } from './sync-handlers.js';
 import { validSequence } from '../../domain/src/sync.js';
-import type { Permission } from '../../domain/src/authorization.js';
+import type { Permission,AuthorizedContext } from '../../domain/src/authorization.js';
 import { hasCreditClockDifference } from '../../domain/src/credit.js';
 export class SyncService {
   constructor(readonly deps:SyncDependencies){}
@@ -12,6 +12,16 @@ export class SyncService {
   private receipt(e:SyncEnvelope,status:SyncReceipt['status'],code:string,result:SyncReceipt['result']=null):SyncReceipt{return {operation_id:e.operation_id,device_id:e.device_id,device_seq:e.device_seq,payload_hash:e.payload_hash,status,code,result};}
   private async incident(tx:SyncTransaction,e:SyncEnvelope,receipt:SyncReceipt){const id=this.deps.ids.generate();await tx.sync.incident(id,e,receipt);await tx.audit.append({operation_id:id,store_id:e.store_id,device_id:e.device_id,occurred_at:this.deps.clock.now().toISOString(),action:'sync.incident_recorded'});return receipt;}
   async deviceState(credential:string){return this.run(credential,async(tx,device)=>({store_id:this.deps.storeId,device_id:device.id,received_seq:await tx.sync.frontier(device.id),accepted_protocols:[1],sync_enabled:this.deps.writesEnabled,local_pending:'unknown' as const}));}
+  async recoveryHistory(credential:string,context:AuthorizedContext,after:string,limit=50){
+    const now=this.deps.clock.now().toISOString();
+    if(context.store_id!==this.deps.storeId||context.authorization_origin!=='online'||context.expires_at<=now||!['recovery.manage','users.manage','devices.manage'].every(p=>context.permissions.includes(p as Permission)))throw new ApplicationError('PERMISSION_DENIED','Autorização administrativa online necessária.','forbidden');
+    if(after!=='0'&&!validSequence(after)||!Number.isInteger(limit)||limit<1||limit>50)throw new ApplicationError('INVALID_CURSOR_OR_LIMIT','Cursor inválido.','content');
+    return this.run(credential,async(tx,device)=>{
+      const frontier=await tx.sync.frontier(device.id),rows=await tx.sync.recoveryHistory(device.id,after,limit);
+      const items=rows.filter(r=>BigInt(r.device_seq)<=BigInt(frontier)).map(row=>({envelope:JSON.parse(row.envelope_json) as SyncEnvelope,receipt:JSON.parse(row.receipt_json) as SyncReceipt}));
+      return {frontier,items};
+    });
+  }
   async getReceipt(credential:string,id:string){return this.run(credential,async(tx,device)=>{const row=await tx.sync.inbox(id);if(!row||row.device_id!==device.id)throw new ApplicationError('RECEIPT_NOT_FOUND','Recibo não encontrado.','not_found');return JSON.parse(row.receipt_json) as SyncReceipt;});}
   async push(credential:string,items:SyncEnvelope[]){
     const device=await this.run(credential,async(_tx,device)=>device);

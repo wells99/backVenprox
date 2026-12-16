@@ -1,5 +1,6 @@
 import { Type,type Static } from 'typebox';
 import { UuidSchema as uuid,UtcInstantSchema as instant,CentsSchema as cents,DecimalCursorSchema as cursor,RequestIdSchema,MetaSchema,successSchema } from './common.js';
+import {CashSummary,CashRankingDelivery} from './cash-analytics.js';
 import { ReadSale } from './sales.js';
 import { ReversalResult,RawClosure } from './reversals.js';
 const closed={additionalProperties:false},nullableText=Type.Union([Type.String(),Type.Null()]),signed=Type.Integer({minimum:-Number.MAX_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER}),count=Type.Integer({minimum:0,maximum:Number.MAX_SAFE_INTEGER}),optionalId=Type.Optional(uuid),nullableInstant=Type.Union([instant,Type.Null()]);
@@ -25,6 +26,8 @@ export const ReportEventsPage=Type.Object({items:Type.Array(Type.Object({id:uuid
 export const ReadIdParams=Type.Object({id:uuid},closed),TerminalParams=Type.Object({device_id:uuid},closed),TerminalQuery=Type.Object({after:Type.Optional(cursor)},closed);
 const common={request_id:RequestIdSchema};
 export const readCommands=Type.Union([
+  Type.Object({type:Type.Literal('query.cashSummary'),...common,id:uuid},closed),
+  Type.Object({type:Type.Literal('query.cashRanking'),...common},closed),
   Type.Object({type:Type.Literal('query.sales'),...common,query:ReadNativeSalesQuery},closed),
   Type.Object({type:Type.Literal('query.sale'),...common,id:uuid},closed),
   Type.Object({type:Type.Literal('query.reversals'),...common,id:uuid},closed),
@@ -32,7 +35,7 @@ export const readCommands=Type.Union([
   Type.Object({type:Type.Literal('query.reportEvents'),...common,query:NativeReportEventsQuery},closed),
   Type.Object({type:Type.Literal('query.summary'),...common,query:ReportQuery},closed),
 ]);
-export const QueryResponse=Type.Object({type:Type.Literal('query.result'),data:Type.Union([SalesPage,SaleDetail,ReversalPage,ReadClosure,ReportSummary,ReportEventsPage]),meta:MetaSchema},closed);
+export const QueryResponse=Type.Object({type:Type.Literal('query.result'),data:Type.Union([SalesPage,SaleDetail,ReversalPage,ReadClosure,ReportSummary,ReportEventsPage,CashSummary,CashRankingDelivery]),meta:MetaSchema},closed);
 export const SalesPageResponse=successSchema(SalesPage),SaleDetailResponse=successSchema(SaleDetail),ReversalsResponse=successSchema(ReversalPage),ReadClosureResponse=successSchema(ReadClosure),ReportResponse=successSchema(ReportSummary),TerminalsResponse=successSchema(TerminalPage),ReportAcceptedResponse=successSchema(Type.Object({accepted:Type.Literal(true)},closed));
 export type ReadCommand=Static<typeof readCommands>;
 

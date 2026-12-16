@@ -1,0 +1,11 @@
+import {Type,type Static} from 'typebox';
+import {UuidSchema as uuid,UtcInstantSchema as instant,BusinessDateSchema,successSchema} from './common.js';
+import {CashSession} from './cash.js';
+const closed={additionalProperties:false},signed=Type.Integer({minimum:-Number.MAX_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER}),count=Type.Integer({minimum:0,maximum:Number.MAX_SAFE_INTEGER});
+const by=Type.Object({cash:signed,credit:signed,debit:signed,pix:signed},closed);
+const todaySales=Type.Object({business_date:BusinessDateSchema,time_zone:Type.String(),from:instant,to:instant,interval:Type.Literal('[from,to)'),gross_sales_cents:count,sale_count:count},closed);
+export const CashSummary=Type.Object({session:CashSession,today_sales:todaySales,scope:Type.Union([Type.Literal('local_terminal'),Type.Literal('server_received')]),as_of:instant,gross_sales_cents:count,sale_count:count,refunds_cents:count,refund_count:count,net_sales_cents:signed,sales_receipts_by_method:by,refunds_by_method:by,credit_receipts_by_method:by,credit_reversals_by_method:by,adjustments_by_method:by,net_receipts_by_method:by,net_receipts_cents:signed,expected_by_method:by},closed);
+export const CashRanking=Type.Object({store_id:uuid,scope:Type.Literal('server_received'),as_of:instant,period:Type.Object({business_date:BusinessDateSchema,time_zone:Type.String(),from:instant,to:instant,interval:Type.Literal('[from,to)')},closed),items:Type.Array(Type.Object({device_id:uuid,code:Type.String(),gross_sales_cents:count,refunds_cents:count,net_sales_cents:signed},closed),{maxItems:3}),coverage:Type.Object({terminal_count:count,incomplete_terminal_count:count,complete:Type.Boolean(),recent_seconds:Type.Literal(120)},closed)},closed);
+export const CashRankingDelivery=Type.Object({ranking:Type.Union([CashRanking,Type.Null()]),cache_state:Type.Union(['fresh','cached','stale','unavailable'].map(v=>Type.Literal(v))),reason:Type.Union([Type.String(),Type.Null()])},closed);
+export const CashSummaryResponse=successSchema(CashSummary),CashRankingResponse=successSchema(CashRankingDelivery);
+export type CashRankingData=Static<typeof CashRanking>;

@@ -247,6 +247,25 @@ export class AuthService {
       return { ...result, ...(issued ? { device_credential: credential } : {}) };
     });
   }
+  async recoverDevice(access:string,id:string,input:{operation_id:string;expected_version:number;device_credential:string;copy_id:string}){
+    if(!/^[A-Za-z0-9_-]{43}$/.test(input.device_credential))throw conflict('INVALID_RECOVERY_CREDENTIAL');
+    return this.deps.unitOfWork.run(async tx=>{
+      const actor=await this.require(tx.auth,access,'recovery.manage');
+      if(!actor.permissions.includes('users.manage')||!actor.permissions.includes('devices.manage'))throw denied();
+      const credentialHash=this.deps.crypto.digest(input.device_credential);
+      const result=await this.replay(tx,actor.user_id,input.operation_id,{command:'recover-device',id,expected_version:input.expected_version,credential_hash:credentialHash,copy_id:input.copy_id},async()=>{
+        const device=await tx.auth.device(id);if(!device)throw conflict('DEVICE_NOT_FOUND');
+        if(device.version!==input.expected_version)throw conflict('VERSION_CONFLICT');
+        await tx.auth.saveDevice({...device,credential_hash:credentialHash,active:true,version:device.version+1});
+        await tx.auth.revokeGrants(null,id,this.now());
+        await this.audit(tx,'device.recovered',input.operation_id,id,actor);
+        return {device_id:id,store_id:this.deps.storeId,code:device.code,version:device.version+1,grant_public_key:this.deps.crypto.publicKey(),recovered_at:this.now()};
+      });
+      const current=await tx.auth.device(id);
+      if(!current?.active||current.credential_hash!==credentialHash||current.version!==result.version)throw conflict('RECOVERY_OWNERSHIP_CHANGED');
+      return result;
+    });
+  }
   async offlineGrant(access: string, credential: string) {
     const grantId = this.deps.ids.generate();
     return this.deps.unitOfWork.run(async (tx) => {

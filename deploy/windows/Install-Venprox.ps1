@@ -13,6 +13,7 @@ foreach($file in $manifest.files){
 $installBase=Join-Path $env:LOCALAPPDATA 'Programs\Venprox'
 $installPath=Join-Path $installBase $manifest.build_id
 if(Test-Path -LiteralPath $installPath){throw 'This build is already installed; choose the existing version or a new build'}
+& (Join-Path $packageRoot 'tools\Prepare-Venprox-Update.ps1') -InstallationRoot $installBase -DataRoot (Join-Path $env:LOCALAPPDATA 'Venprox')
 New-Item -ItemType Directory -Path $installPath | Out-Null
 Get-ChildItem -LiteralPath $packageRoot -Force | Copy-Item -Destination $installPath -Recurse -Force
 $configPath=Join-Path $env:LOCALAPPDATA 'Venprox\config'
